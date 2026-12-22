@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **1.0.69 — package rename (permanent).** Canonical npm name is now [`pi-claude-code-ui`](https://www.npmjs.com/package/pi-claude-code-ui). `pi-claude-style-tools` is legacy and will not receive further releases. Install with `pi install npm:pi-claude-code-ui` or `npm i pi-claude-code-ui`.
 
-## Unreleased
+## 1.0.118 — 2026-12-22
 
 ### Added
 
@@ -25,6 +25,13 @@
 - A one-line result from a custom tool is shown as it is, not as "1 line returned".
 - The GitHub repository is now [`FammasMaz/pi-claude-code-ui`](https://github.com/FammasMaz/pi-claude-code-ui), matching the npm name. Old `pi-cc-tools` links redirect.
 - The package ships its MIT `LICENSE` file, and lists a preview video and image for the [pi package gallery](https://pi.dev/packages).
+
+## 1.0.117 — 2026-12-18
+
+### Fixed
+
+- `read`, `grep`, `find`, `ls`, `write` and `edit` keep Pi's own prompt instructions when this extension overrides them (#53, #54 by [@dzannotti](https://github.com/dzannotti)).
+- On older Pi versions, `bash` keeps those instructions when purpose labels are on.
 
 ## 1.0.116 — 2026-12-15
 
