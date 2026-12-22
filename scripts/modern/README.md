@@ -9,7 +9,7 @@ npm run test:fullscreen
 npm run test:fullscreen-copy
 ```
 
-The fixture pins the real SDK and TUI together. `rows.json` captures the pre-migration `ed3edc5` output on 1.10.0 (dark theme, truecolor, 80 columns). Inspect differences rather than regenerating it on an upgrade. The root typecheck targets 0.79.10 only; modern coverage is runtime only. When changing renderer support, the PR author should review both pins, update them and the lockfile together if needed, and run the Node 22 (≥22.19) and 24 matrix. Do not float these dependencies to `latest`.
+The fixture pins the real SDK and TUI together. `rows.json` captures the pre-migration `ed3edc5` output on 1.10.0 (dark theme, truecolor, 80 columns); 1.11.0, the current pin, draws the same rows. Inspect differences rather than regenerating it on an upgrade. The root typecheck targets 0.79.10 only; modern coverage is runtime only. When changing renderer support, the PR author should review both pins, update them and the lockfile together if needed, and run the Node 22 (≥22.19) and 24 matrix. Do not float these dependencies to `latest`; the daily `pi-latest` workflow already runs the same suites against the newest release and opens an issue when they fail.
 
 ## Manual minimum-version check
 
@@ -24,10 +24,10 @@ ln -s "$PWD/extensions" "$work/extensions"
 ln -s "$PWD/node_modules" "$work/node_modules"
 cp scripts/run-tests.mjs "$work/scripts/"
 cp scripts/modern/rows.json scripts/modern/renderers.test.mts "$work/scripts/modern/"
-sed 's/1\.10\.0/1.0.1/g' scripts/modern/host.mjs > "$work/scripts/modern/host.mjs"
+cp scripts/modern/host.mjs "$work/scripts/modern/"
 npm install --prefix "$work/scripts/modern" @earendil-works/pi-coding-agent@1.0.1 @earendil-works/pi-tui@1.0.1 @earendil-works/pi-codemode@1.0.1
 node -v
-node "$work/scripts/run-tests.mjs" modern
+PI_TEST_VERSION=1.0.1 node "$work/scripts/run-tests.mjs" modern
 ```
 
 Migration check: Node 22.19.0, SDK/TUI 1.0.1, 9/9 passed, including real loading, the three remaining tool registrations, one resolver, all four collapsed/expanded rows, partial search arguments, and pass-through on misses.

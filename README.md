@@ -5,7 +5,7 @@
 
 A Claude Code style interface for [pi](https://github.com/earendil-works/pi). Tool calls fold into one-line summaries, every edit shows a syntax-highlighted diff, the spinner says what pi is doing, and the colors come from your terminal theme.
 
-![pi with pi-claude-code-ui fixing a failing test](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/demo.gif)
+![pi with pi-claude-code-ui fixing a failing test](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/demo.gif)
 
 ```bash
 pi install npm:pi-claude-code-ui
@@ -19,7 +19,7 @@ Consecutive tool calls collapse into one sentence, such as `Read 2 files, ran 1 
 
 Click a row (in pi's fullscreen mode) or press `Ctrl+O` to see every call and its output. `Ctrl+Shift+O` raises the preview limits for long outputs. A row stays where you clicked it, and the view scrolls only as far as needed to show what opened.
 
-![Clicking a grouped row and a thinking row to expand them](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/click-to-expand.gif)
+![Clicking a grouped row and a thinking row to expand them](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/click-to-expand.gif)
 
 Built-in tools (`read`, `bash`, `grep`, `find`, `ls`, `edit`, `write`), MCP tools, OpenAI-style tools such as `apply_patch`, `webfetch` and `web_search`, and any custom tool all use the same row layout.
 
@@ -27,23 +27,23 @@ Built-in tools (`read`, `bash`, `grep`, `find`, `ls`, `edit`, `write`), MCP tool
 
 `edit` and `write` show the change as a diff with syntax highlighting and word-level marks. Several edits to one file are listed one after the other. On wide terminals the diff can also use a side-by-side layout.
 
-![A two-part edit shown as a diff](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/edit-diff.png)
+![A two-part edit shown as a diff](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/edit-diff.png)
 
 Shell commands that only change files are drawn the same way. `sed -i`, `perl -pi`, heredocs (`cat > file <<EOF`, `tee`) and `echo … > file` show up as `Edit (sed) pyproject.toml` or `Create (heredoc) CHANGELOG.md`, with a diff of what actually changed on disk. The command runs unchanged and the model sees its normal output. Anything ambiguous, like a pipe or a variable, stays a regular bash row.
 
-![sed and heredoc commands shown as edits](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/shell-edits.png)
+![sed and heredoc commands shown as edits](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/shell-edits.png)
 
 ## Spinner
 
 While a tool runs, the working line names it: `Running npm test…`, `Reading stats.py…`, `Searching for TODO…`, `Waiting for agent: Find edge cases…`. While the model thinks, it shows a playful verb instead. The token count covers everything the model writes for the request, including thinking and tool arguments, and counts up smoothly as text streams in.
 
-![The working line during a run](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/spinner.gif)
+![The working line during a run](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/spinner.gif)
 
 ## Bash labels
 
 With labels on, a bash row shows what the command is for instead of the command itself: `Bash Run the test suite` rather than `Bash python3 -m unittest -q 2>&1 | tail -4`. The label is plain text, so it reads differently from a command. Click the row or press `Ctrl+O` to see the full command and its output.
 
-![Labelled bash rows, and one clicked open to show its command](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/bash-labels.gif)
+![Labelled bash rows, and one clicked open to show its command](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/bash-labels.gif)
 
 `/cc-tools intent` picks where labels come from:
 
@@ -58,13 +58,13 @@ By default (`live`), thinking is shown while it streams and then collapses to `T
 
 `/cc-tools thinking latest` goes further: only the latest message keeps its thinking. Earlier messages drop it, so the tool calls that thinking used to separate merge into one row. This changes only what is drawn; the thinking stays in the session and in the model's context. `/cc-tools thinking full` keeps every thinking block expanded, as stock pi does.
 
-![The same session in live and latest thinking modes](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/thinking-modes.png)
+![The same session in live and latest thinking modes](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/thinking-modes.png)
 
 ## Colors from your terminal
 
 On pi 1.4 and newer the extension switches pi to its built-in `system` theme, which builds all of pi's colors from the palette your terminal reports. It works in Ghostty, Rex, kitty, WezTerm and other terminals that answer color queries. pi follows light and dark switches on its own. Terminals send nothing when you switch between two dark themes (or two light ones), so the extension also re-reads the palette whenever the terminal window regains focus.
 
-![pi following the terminal through six themes](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/terminal-themes.gif)
+![pi following the terminal through six themes](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/terminal-themes.gif)
 
 The extension's own colors follow the active theme as well. Diff code uses the theme's syntax colors, diff backgrounds are tinted from the theme's added and removed colors, and connectors keep the same faint contrast on any background.
 
@@ -74,7 +74,7 @@ Your previous theme is saved when the extension switches. `/cc-theme terminal of
 
 With [pi-subagents](https://github.com/tintinweb/pi-subagents), `Agent` calls get the same treatment. Parallel agents fold into `Launching 2 agents…`, the spinner names the agent it is waiting for, and the expanded row shows each agent's tool uses, tokens, time and result. Completion notices and the Agents panel use the same dots and connectors as tool rows.
 
-![Two agents reviewing a project](https://raw.githubusercontent.com/FammasMaz/pi-cc-tools/master/docs/media/subagents.gif)
+![Two agents reviewing a project](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/subagents.gif)
 
 ## Smaller things
 

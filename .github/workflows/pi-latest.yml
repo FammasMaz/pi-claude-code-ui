@@ -1,0 +1,46 @@
+name: pi-latest
+
+# Runs the pi integration suites against the newest pi release, so a breaking
+# change there shows up here before users report it.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            scripts/modern/package-lock.json
+      - run: npm ci
+      - name: Install the newest pi
+        run: |
+          version=$(npm view @earendil-works/pi-coding-agent version)
+          echo "PI_TEST_VERSION=$version" >> "$GITHUB_ENV"
+          npm install --prefix scripts/modern --no-save \
+            "@earendil-works/pi-coding-agent@$version" "@earendil-works/pi-tui@$version"
+      - run: npm run test:modern
+      - run: npm run test:fullscreen
+      - run: npm run test:fullscreen-copy
+      - name: Open an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title="Tests fail on pi ${PI_TEST_VERSION:-latest}"
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq length)
+          if [ "$open" = "0" ]; then
+            gh issue create --title "$title" --body "Failing run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi

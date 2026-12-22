@@ -3,6 +3,13 @@
 > [!IMPORTANT]
 > **1.0.69 — package rename (permanent).** Canonical npm name is now [`pi-claude-code-ui`](https://www.npmjs.com/package/pi-claude-code-ui). `pi-claude-style-tools` is legacy and will not receive further releases. Install with `pi install npm:pi-claude-code-ui` or `npm i pi-claude-code-ui`.
 
+## Unreleased
+
+### Changed
+
+- The GitHub repository is now [`FammasMaz/pi-claude-code-ui`](https://github.com/FammasMaz/pi-claude-code-ui), matching the npm name. Old `pi-cc-tools` links redirect.
+- The package ships its MIT `LICENSE` file, and lists a preview video and image for the [pi package gallery](https://pi.dev/packages).
+
 ## 1.0.116 — 2026-12-15
 
 ### Added
