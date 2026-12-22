@@ -16,6 +16,8 @@ test("script output leaves out pi's header, and only that", () => {
 	assert.equal(codemodeOutput(text(header, "hello")), "hello");
 	assert.equal(codemodeOutput(text(header)), "");
 	assert.equal(codemodeOutput(text("Script completed early")), "Script completed early");
+	assert.equal(codemodeOutput(text(header, "==> text 1/2 <==\none\n==> text 2/2 <==\ntwo\n<console_output>\nlog\n</console_output>")), "one\ntwo\nlog");
+	assert.equal(codemodeOutput(text(header, "a ==> text 1/2 <== b")), "a ==> text 1/2 <== b");
 });
 
 test("calls with cut-off or missing fields still list", () => {

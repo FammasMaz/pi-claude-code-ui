@@ -50,3 +50,11 @@ test("a status dot does not make the rest of its line bold", async () => {
 	assert.equal(styleAt(line, "src/a.ts").bold, false);
 	assert.equal(strip(script.at(-1)!).trim(), "└ done");
 });
+
+test("an expanded error shows its first line once", async () => {
+	for (const name of ["my_tool", "mcp__server__tool"]) {
+		const rows = (await draw(name, { query: "x" }, { isError: true, content: [{ type: "text", text: "Unknown agent: nobody\nTry another" }] }, true)).map(strip);
+		assert.equal(rows.filter((line: string) => line.includes("Unknown agent")).length, 1, rows.join("\n"));
+		assert.ok(rows.some((line: string) => line.includes("Try another")));
+	}
+});

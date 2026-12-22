@@ -66,11 +66,14 @@ export function codemodeCalls(result: any): CodemodeCall[] {
 	});
 }
 
-/** What the script printed, without pi's "Script completed / Wall time / Output:" header. */
+// Pi labels a script's items for the model: "==> text 1/2 <==" lines and a <console_output> block.
+const OUTPUT_LABEL_LINES = /^(?:==> text \d+\/\d+ <==|<\/?console_output>)(?:\n|$)/gm;
+
+/** What the script printed, without pi's "Script completed / Wall time / Output:" header and labels. */
 export function codemodeOutput(result: any): string {
 	const content = Array.isArray(result?.content) ? result.content : [];
 	const header = content[0]?.type === "text" && /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/.test(content[0].text);
-	return resultText({ content: header ? content.slice(1) : content }).trim();
+	return resultText({ content: header ? content.slice(1) : content }).replace(OUTPUT_LABEL_LINES, "").trim();
 }
 
 export function formatCallDuration(ms: number): string {

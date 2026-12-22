@@ -16,6 +16,10 @@
 
 - Streaming a long answer redraws about 7 times faster (3.7 ms to 0.5 ms per update in a 450-row chat on an M4), and live thinking about 4 times faster (1.6 ms to 0.4 ms). Messages keep their parsed Markdown between updates, so only the block being written is drawn again. The output is unchanged.
 
+### Fixed
+
+- An expanded error from a custom or MCP tool no longer prints its first line twice.
+
 ### Changed
 
 - A one-line result from a custom tool is shown as it is, not as "1 line returned".

@@ -7589,7 +7589,7 @@ function renderGenericToolCall(name: string, args: any, theme: Theme, ctx: any):
 	const summary = stableCallSummary(ctx, "_callSummary", () => summarizeGenericToolCall(name, args, theme, sp));
 	return makeText(
 		ctx.lastComponent,
-		toolHeader(genericToolLabel(name), summary, theme, toolStatusDot(ctx, theme), liveLineCountTrailing(ctx, theme)),
+		toolHeader(genericToolLabel(name), summary, theme, toolStatusDot(ctx, theme), name === "subagent" ? "" : liveLineCountTrailing(ctx, theme)),
 	);
 }
 
@@ -8243,7 +8243,8 @@ function renderMcpToolResult(result: any, expanded: boolean, isPartial: boolean,
 		lines.length,
 		(line) => theme.fg(ctx.isError ? "error" : "dim", line || " "),
 	);
-	return makeText(ctx.lastComponent, withBranch(`${statusText}\n${preview}`, theme));
+	// An error's status line is its first line, which the preview already has.
+	return makeText(ctx.lastComponent, withBranch(ctx.isError ? preview : `${statusText}\n${preview}`, theme));
 }
 
 function summarizeOpenAiToolCall(name: string, args: any, theme: Theme, sp: (path: string) => string): string {
@@ -8516,7 +8517,8 @@ function renderOpenAiToolResult(name: string, result: any, expanded: boolean, is
 			lines.length,
 			(line) => theme.fg(ctx.isError ? "error" : "dim", line || " "),
 		);
-	return makeText(ctx.lastComponent, withBranch(`${statusText}\n${preview}`, theme));
+	// An error's status line is its first line, which the preview already has.
+	return makeText(ctx.lastComponent, withBranch(ctx.isError ? preview : `${statusText}\n${preview}`, theme));
 }
 
 // ===========================================================================
