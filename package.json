@@ -44,6 +44,7 @@
     "extensions/bash-intent.ts",
     "extensions/theme-colors.ts",
     "extensions/terminal-theme.ts",
+    "extensions/tool-details.ts",
     "config/config.example.json",
     "README.md",
     "CHANGELOG.md",

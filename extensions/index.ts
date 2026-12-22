@@ -19,6 +19,8 @@ import {
 	CustomMessageComponent,
 	ToolExecutionComponent,
 	UserMessageComponent,
+	getSettingsListTheme,
+	highlightCode,
 	keyHint,
 	keyText,
 	rawKeyHint,
@@ -94,6 +96,19 @@ import {
 	type BashIntentMode,
 } from "./bash-intent";
 import { detectBashFileEdit, type BashFileEdit } from "./bash-file-edit";
+import {
+	codemodeCalls,
+	codemodeHeadline,
+	codemodeOutput,
+	codemodeSource,
+	formatCallDuration,
+	formatCost,
+	packageCallCount,
+	packageCallSummary,
+	packageResultRows,
+	type CodemodeCall,
+	type DetailRow,
+} from "./tool-details";
 import { getUserSettingsPath } from "./settings-path";
 import {
 	blendForContrast,
@@ -180,7 +195,7 @@ interface SettingsFile {
 	bashCollapsedLines?: number;
 	/** Verbatim script lines shown while bash is running or after failure. Defaults to 8. */
 	bashCommandPreviewLines?: number;
-	/** Show a small live output preview while tools are still running. Defaults to true. */
+	/** Show a small live output preview while tools are still running. Defaults to false. */
 	liveToolPreview?: boolean;
 	/** Number of live output lines to show while collapsed. Defaults to 5. */
 	liveToolPreviewLines?: number;
@@ -628,7 +643,7 @@ function isToolExecutionLike(value: unknown): value is { toolName: string; toolC
 	return typeof candidate.toolName === "string" && typeof candidate.toolCallId === "string";
 }
 
-const AGENT_FAMILY_TOOL_NAMES = new Set(["Agent", "Agents", "get_subagent_result", "steer_subagent"]);
+const AGENT_FAMILY_TOOL_NAMES = new Set(["Agent", "Agents", "get_subagent_result", "steer_subagent", "subagent"]);
 
 function isAgentFamilyToolName(name: unknown): boolean {
 	return typeof name === "string" && AGENT_FAMILY_TOOL_NAMES.has(name);
@@ -846,9 +861,11 @@ const GROUP_VERBS: Record<string, [string, string, string, string]> = {
 	find: ["searched", "searching", "pattern", "patterns"],
 	ls: ["listed", "listing", "directory", "directories"],
 	Agent: ["launched", "launching", "agent", "agents"],
+	codemode: ["ran", "running", "script", "scripts"],
+	ask_user_question: ["asked", "asking", "question", "questions"],
 };
-// grep and find both count as searches.
-const GROUP_VERB_KEY: Record<string, string> = { find: "grep" };
+// grep and find both count as searches, both subagent packages' tools as launches.
+const GROUP_VERB_KEY: Record<string, string> = { find: "grep", subagent: "Agent" };
 
 /** "Read 2 files, ran 1 shell command, called Ctx Reduce" (or the running form). */
 function groupSentence(tools: any[], running: boolean): string {
@@ -856,9 +873,9 @@ function groupSentence(tools: any[], running: boolean): string {
 	const called = new Map<string, number>();
 	for (const tool of tools) {
 		const name = getToolName(tool);
-		if (GROUP_VERBS[name]) {
-			const key = GROUP_VERB_KEY[name] ?? name;
-			counts.set(key, (counts.get(key) ?? 0) + 1);
+		const key = GROUP_VERB_KEY[name] ?? name;
+		if (GROUP_VERBS[key]) {
+			counts.set(key, (counts.get(key) ?? 0) + packageCallCount(name, tool?.args));
 		} else {
 			if (!counts.has("call")) counts.set("call", 0);
 			const label = toolDisplayName(name);
@@ -884,6 +901,8 @@ function formatElapsedSeconds(ms: number): string {
 
 function getRepeatedToolSubject(tools: any[], groupedName: string | undefined): string {
 	if (!groupedName || tools.length === 0) return "";
+	// Scripts can start with the same line and do different work.
+	if (groupedName === "codemode") return "";
 	if (groupedName === "read") {
 		const paths = tools.map((tool) => String(tool?.args?.path ?? ""));
 		if (paths[0] && paths.every((path) => path === paths[0])) {
@@ -970,7 +989,8 @@ function getToolArgSummary(tool: any): string {
 	if (name === "find") return `"${summarizeText(args.pattern ?? "", 40)}"${args.path ? ` in ${args.path}` : ""}`;
 	if (name === "ls") return shortPath(process.cwd(), args.path ?? ".");
 	if (parseNamespacedMcpToolName(name)) return summarizeDirectMcpArgs(args);
-	return summarizeUnknownToolArgs(args);
+	if (name === "codemode") return summarizeText(codemodeHeadline(args), 72);
+	return packageCallSummary(name, args) ?? summarizeUnknownToolArgs(args);
 }
 
 /**
@@ -7393,6 +7413,7 @@ function humanizeToolName(name: string): string {
 	return name
 		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
 		.replace(/[_-]+/g, " ")
+		.replace(/^bg /, "background ")
 		.replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
@@ -7408,6 +7429,8 @@ function parseNamespacedMcpToolName(name: string): { server: string; tool: strin
 }
 
 function toolDisplayName(name: string): string {
+	// Code Mode's model calls ("models.classify") are named as the script writes them.
+	if (name.startsWith("models.")) return name;
 	const direct = parseNamespacedMcpToolName(name);
 	return humanizeToolName(direct ? direct.tool : name);
 }
@@ -7420,7 +7443,137 @@ function genericToolLabel(name: string): string {
 	return isMcpToolName(name) ? "MCP" : humanizeToolName(name);
 }
 
+/** Several blocks under one row: ├ before each, └ before the last, more lines indented under it. */
+function branchTree(blocks: string[], theme: Theme): string {
+	return blocks.map((block, index) => withBranch(block, theme, false, index < blocks.length - 1, false)).join("\n");
+}
+
+function detailDot(status: DetailRow["status"], theme: Theme): string {
+	return status ? `${themeStatusDot(theme, status === "ok" ? "success" : status === "error" ? "error" : "muted")} ` : "";
+}
+
+function formatDetailRow(row: DetailRow, expanded: boolean, theme: Theme): string {
+	const label = row.label ? `${theme.fg("toolTitle", row.label)} ` : "";
+	const text = row.text ? theme.fg(row.status === "error" ? "error" : "toolOutput", row.text) : "";
+	const note = row.note ? theme.fg("muted", ` · ${row.note}`) : "";
+	const body = expanded && row.body ? `\n${theme.fg("dim", row.body)}` : "";
+	return `${detailDot(row.status, theme)}${label}${text}${note}${body}`;
+}
+
+// A result this short is shown as it is, not as "1 line returned".
+const INLINE_RESULT_MAX = 100;
+
+/** Rows for a popular package's tool, from its result details; undefined for the generic rows. */
+function renderPackageToolResult(name: string, result: any, expanded: boolean, isPartial: boolean, theme: Theme, ctx: any): Text | undefined {
+	if (ctx.isError) return undefined;
+	const rows = packageResultRows(name, ctx.args, result, expanded);
+	if (!rows) return undefined;
+	if (isPartial) {
+		syncToolCallStatus(ctx);
+		if (ctx?.state?._toolStatus === "pending") setupBlinkTimer(ctx);
+	} else {
+		clearBlinkTimer(ctx);
+		setToolStatus(ctx, rows.some((row) => row.status === "error") ? "error" : "success");
+	}
+	const blocks = rows.map((row) => formatDetailRow(row, expanded, theme));
+	// An agent's report is the result's text; the rows only say how each run went.
+	const report = name === "subagent" && !isPartial ? getTextContent(result).trim() : "";
+	if (report && expanded) {
+		const lines = report.split("\n");
+		blocks.push(buildPreviewText(lines, true, theme, previewLimit(), lines.length, (line) => theme.fg("dim", line || " ")));
+	} else if (report) {
+		blocks[blocks.length - 1] += toolOutputDetailHint(theme, expanded);
+	}
+	return makeText(ctx.lastComponent, branchTree(blocks, theme));
+}
+
+/** The script with pi's own highlighting, kept while neither it nor the colors change. */
+function highlightedScript(code: string, ctx: any): string[] {
+	const key = `${_toolBranchVisualEpoch}:${code}`;
+	if (ctx.state?._scriptKey === key) return ctx.state._scriptLines;
+	let lines: string[];
+	try {
+		lines = highlightCode(code, "javascript");
+	} catch {
+		lines = code.split("\n");
+	}
+	if (ctx.state) {
+		ctx.state._scriptKey = key;
+		ctx.state._scriptLines = lines;
+	}
+	return lines;
+}
+
+function renderCodemodeCall(args: any, theme: Theme, ctx: any): Text {
+	syncToolCallStatus(ctx);
+	syncBashDuration(ctx);
+	const summary = stableCallSummary(ctx, "_callSummary", () => summarizeText(codemodeHeadline(args), 100));
+	const code = ctx.expanded === true ? codemodeSource(args) : "";
+	const lines = code ? highlightedScript(code, ctx) : [];
+	const header = toolHeader("Codemode", code ? lineCountLabel(lines.length) : summary, theme, toolStatusDot(ctx, theme), bashHeaderTrailing(ctx, theme), code ? "text" : "accent")
+		.replace(WRAP_MARK, CLIP_MARK);
+	if (!code) return makeText(ctx.lastComponent, header);
+	return makeText(ctx.lastComponent, `${header}\n${withBranch(buildPreviewText(lines, true, theme), theme, false, true, false)}`);
+}
+
+function formatCodemodeCall(call: CodemodeCall, expanded: boolean, theme: Theme): string {
+	const summary = getToolArgSummary({ toolName: call.name, args: call.args }) || call.rawArgs.replace(/^\{\}$/, "");
+	const notes = [
+		call.durationMs === undefined ? "" : formatCallDuration(call.durationMs),
+		call.cost === undefined ? "" : formatCost(call.cost),
+		call.status === "cancelled" ? "cancelled" : "",
+	].filter(Boolean).join(" · ");
+	const line = `${detailDot(call.status, theme)}${theme.fg("toolTitle", toolDisplayName(call.name))}${summary ? ` ${theme.fg("accent", summarizeText(summary, expanded ? 300 : 72))}` : ""}${notes ? theme.fg("muted", ` · ${notes}`) : ""}`;
+	return call.error && expanded ? `${line}\n${theme.fg("error", call.error)}` : line;
+}
+
+/**
+ * Code Mode: collapsed, what the script did ("Read 2 files, ran 1 shell command") and the first
+ * line it printed; expanded, every call and the whole output under the script.
+ */
+function renderCodemodeResult(result: any, expanded: boolean, isPartial: boolean, theme: Theme, ctx: any): Text {
+	syncBashDuration(ctx, isPartial);
+	const calls = codemodeCalls(result);
+	if (isPartial) {
+		syncToolCallStatus(ctx);
+		if (ctx?.state?._toolStatus === "pending") setupBlinkTimer(ctx);
+		const shown = expanded ? calls : liveToolPreviewEnabled() ? calls.slice(-liveToolPreviewLimit()) : calls.filter((call) => call.status === "running").slice(-1);
+		return makeText(ctx.lastComponent, branchTree(shown.map((call) => formatCodemodeCall(call, expanded, theme)), theme));
+	}
+	clearBlinkTimer(ctx);
+	setToolStatus(ctx, ctx.isError ? "error" : "success");
+	const output = codemodeOutput(result);
+	const tone = ctx.isError ? "error" : "toolOutput";
+	const blocks: string[] = [];
+	if (expanded) {
+		const limit = expandedPreviewLimit();
+		blocks.push(...calls.slice(0, limit).map((call) => formatCodemodeCall(call, true, theme)));
+		if (calls.length > limit) blocks.push(theme.fg("muted", `... ${calls.length - limit} more calls`));
+		if (output) blocks.push(buildPreviewText(output.split("\n"), true, theme, previewLimit(), undefined, (line) => theme.fg(tone, line || " ")));
+	} else {
+		if (calls.length > 0) {
+			const failed = calls.filter((call) => call.status === "error").length;
+			const cost = calls.reduce((sum, call) => sum + (call.cost ?? 0), 0);
+			const sentence = groupSentence(calls.map((call) => ({ toolName: call.name, args: call.args })), false);
+			blocks.push(`${theme.fg("muted", sentence)}${failed ? theme.fg("error", ` · ${failed} failed`) : ""}${cost ? theme.fg("muted", ` · ${formatCost(cost)}`) : ""}`);
+		}
+		const lines = output.split("\n").filter((line) => line.trim());
+		// A failed script prints its output first; the reason follows pi's "Script error:" line.
+		const reason = ctx.isError ? lines[lines.indexOf("Script error:") + 1] : undefined;
+		if (lines.length > 0) {
+			const more = lines.length > 1 ? theme.fg("muted", ` +${lineCountLabel(lines.length - 1)}`) : "";
+			blocks.push(`${theme.fg(tone, summarizeText(reason ?? lines[0], 100))}${more}`);
+		}
+	}
+	if (blocks.length === 0) blocks.push(theme.fg(ctx.isError ? "error" : "muted", ctx.isError ? "Failed" : "Done"));
+	if (!expanded) blocks[blocks.length - 1] += toolOutputDetailHint(theme, expanded);
+	const path = result?.details?.fullOutputPath;
+	if (typeof path === "string" && path) blocks.push(theme.fg("muted", `Full output: ${path}`));
+	return makeText(ctx.lastComponent, branchTree(blocks, theme));
+}
+
 function renderGenericToolCall(name: string, args: any, theme: Theme, ctx: any): Text {
+	if (name === "codemode") return renderCodemodeCall(args, theme, ctx);
 	syncToolCallStatus(ctx);
 	ctx.state._openAiPatchFiles = [];
 	// Agent / subagent tools get a size-breathing pending marker, not on/off ●.
@@ -7434,6 +7587,9 @@ function renderGenericToolCall(name: string, args: any, theme: Theme, ctx: any):
 }
 
 function renderGenericToolResult(name: string, result: any, options: any, theme: Theme, ctx: any): Text {
+	if (name === "codemode") return renderCodemodeResult(result, !!options?.expanded, !!options?.isPartial, theme, ctx);
+	const packageRows = renderPackageToolResult(name, result, !!options?.expanded, !!options?.isPartial, theme, ctx);
+	if (packageRows) return packageRows;
 	if (isMcpToolName(name)) {
 		return renderMcpToolResult(result, !!options?.expanded, !!options?.isPartial, theme, ctx);
 	}
@@ -8047,7 +8203,8 @@ function summarizeMcpToolCall(name: string, args: any, theme: Theme): string {
 
 function summarizeGenericToolCall(name: string, args: any, theme: Theme, sp: (path: string) => string): string {
 	if (isMcpToolName(name)) return summarizeMcpToolCall(name, args, theme);
-	return summarizeOpenAiToolCall(name, args, theme, sp);
+	const summary = packageCallSummary(name, args);
+	return summary === undefined ? summarizeOpenAiToolCall(name, args, theme, sp) : summarizeText(summary, 100);
 }
 
 function renderMcpToolResult(result: any, expanded: boolean, isPartial: boolean, theme: Theme, ctx: any): Text {
@@ -8331,6 +8488,9 @@ function renderOpenAiToolResult(name: string, result: any, expanded: boolean, is
 	const statusText = ctx.isError
 		? theme.fg("error", lines[0])
 		: theme.fg("muted", `${lines.length} line${lines.length === 1 ? "" : "s"} returned`);
+	if (!expanded && !ctx.isError && lines.length === 1 && lines[0].length <= INLINE_RESULT_MAX) {
+		return makeText(ctx.lastComponent, withBranch(formatOpenAiSuccessLine(name, lines[0], theme), theme));
+	}
 	if (!expanded) {
 		return makeText(ctx.lastComponent, withBranch(`${statusText}${toolOutputDetailHint(theme, expanded)}`, theme));
 	}
@@ -8507,7 +8667,7 @@ export default function (pi: ExtensionAPI) {
 	// /cc-tools command — control tool chrome, grouping, and detail level.
 	const TOOL_MODES = ["outlines", "transparent", "default"] as const;
 	const TOOL_BOOL_MODES = ["on", "off", "toggle", "status"] as const;
-	const TOOL_SUBCOMMANDS = [...TOOL_MODES, "group", "detail", "thinking", "intent", "status"] as const;
+	const TOOL_SUBCOMMANDS = [...TOOL_MODES, "group", "detail", "live", "thinking", "intent", "status"] as const;
 	const INTENT_DESCRIPTIONS: Record<string, string> = {
 		off: "No labels on bash rows (default)",
 		model: "The model writes a short purpose with each bash call (adds a field to the bash tool and a line to its instructions)",
@@ -8533,8 +8693,60 @@ export default function (pi: ExtensionAPI) {
 			`Extra detail: ${extraToolOutputExpanded ? "on" : "off"} (${rawKeyHint("ctrl+shift+o", "toggle")})`,
 		].join("\n"), "info");
 	};
-	pi.registerCommand("cc-tools", {
-		description: "Control tool UI: style, grouped rows, thinking, bash labels, and Ctrl+Shift+O extra-detail mode",
+	// The panel changes a setting by running its command, so both always do the same thing.
+	const commands = new Map<string, { handler(args: string, ctx: any): Promise<void> }>();
+	const registerCommand: ExtensionAPI["registerCommand"] = (name, options) => {
+		commands.set(name, options as any);
+		pi.registerCommand(name, options);
+	};
+	const onOff = (value: boolean): string => (value ? "on" : "off");
+	const panelSettings = (): Array<PiTui.SettingItem & { command: string }> => {
+		const preview = String(getThinkingFoldPreviewLines() || "off");
+		const row = (command: string, label: string, currentValue: string, values: readonly string[], description: string) =>
+			({ id: label, command, label, currentValue, values: [...values], description });
+		return [
+			row("cc-tools", "Tool style", toolBackgroundMode, TOOL_MODES, "Rules around each tool, no rules, or pi's own backgrounds"),
+			row("cc-tools group", "Group tool calls", onOff(toolGroupingEnabled()), ["on", "off"], "Fold consecutive tool calls into one row"),
+			row("cc-tools thinking", "Thinking", getThinkingMode(), THINKING_MODES, "live: only thinking in progress is open. full: always open. latest: only the newest message keeps its thinking"),
+			row("cc-tools thinking preview", "Thinking preview", preview, [...new Set(["off", "3", "5", "10", preview])], "Lines of thinking shown while it streams; off shows all of it"),
+			row("cc-tools intent", "Bash labels", normalizeBashIntentMode(readSettings().bashIntent), BASH_INTENT_MODES, "Who writes the purpose shown on bash rows. Applies after /reload"),
+			row("cc-tools live", "Live output", onOff(liveToolPreviewEnabled()), ["on", "off"], "Show the latest output lines while a tool runs"),
+			row("cc-tools detail", "Extra detail", onOff(extraToolOutputExpanded), ["on", "off"], "Higher line limits in expanded rows, same as Ctrl+Shift+O"),
+			row("cc-theme", "Follow pi theme", onOff(themeAdaptiveEnabled()), ["on", "off"], "Borders, connectors and diffs use the pi theme's colors; off keeps the fixed Claude palette"),
+			row("cc-theme terminal", "Terminal colors", onOff(terminalThemeEnabled()), ["on", "off"], "pi's theme follows the terminal's own palette"),
+		];
+	};
+	const openSettingsPanel = (ctx: any): Promise<void> => ctx.ui.custom((tui: any, theme: Theme, _keys: unknown, done: (value?: undefined) => void) => {
+		const items = panelSettings();
+		// The panel shows the new value itself; only problems are worth a notice.
+		const quiet = {
+			hasUI: true,
+			ui: Object.create(ctx.ui, {
+				notify: { value: (text: string, type?: string) => { if (type === "error" || type === "warning") ctx.ui.notify(text, type); } },
+			}),
+		};
+		const list = new PiTui.SettingsList(items, items.length, getSettingsListTheme(), (id, value) => {
+			const [name, ...args] = items.find((item) => item.id === id)!.command.split(" ");
+			void Promise.resolve(commands.get(name)!.handler([...args, value].join(" "), quiet))
+				.catch((error) => ctx.ui.notify(`${id}: ${error instanceof Error ? error.message : error}`, "error"))
+				.finally(() => {
+					for (const item of panelSettings()) list.updateValue(item.id, item.currentValue);
+					tui.requestRender();
+				});
+		}, () => done());
+		const panel = new Container();
+		panel.addChild(new Text(theme.fg("accent", theme.bold("Tool display")), 1, 0));
+		panel.addChild(new Spacer(1));
+		panel.addChild(list);
+		return Object.assign(panel, {
+			handleInput(data: string) {
+				list.handleInput(data);
+				tui.requestRender();
+			},
+		});
+	});
+	registerCommand("cc-tools", {
+		description: "Tool display settings: style, grouped rows, thinking, bash labels, live output and extra detail",
 		getArgumentCompletions(prefix) {
 			const parts = prefix.trimStart().split(/\s+/);
 			const first = parts[0] ?? "";
@@ -8549,6 +8761,7 @@ export default function (pi: ExtensionAPI) {
 							: m === "thinking" ? "Thinking display: live (default), full, or latest"
 							: m === "intent" ? "Purpose labels on bash rows: model (default), local, or off"
 							: m === "detail" ? "Toggle Ctrl+Shift+O extra-detail mode"
+							: m === "live" ? "Show the latest output lines while a tool runs"
 							: m === "status" ? "Show tool UI settings"
 							: m === "outlines" ? "Horizontal rules around each tool"
 							: m === "transparent" ? "No borders or backgrounds (default)"
@@ -8576,7 +8789,7 @@ export default function (pi: ExtensionAPI) {
 					.filter((m) => m.startsWith(second))
 					.map((m) => ({ value: `intent ${m}`, label: m, description: INTENT_DESCRIPTIONS[m] }));
 			}
-			if (first === "group" || first === "detail" || first === "extra") {
+			if (first === "group" || first === "detail" || first === "extra" || first === "live") {
 				const second = parts[1] ?? "";
 				return TOOL_BOOL_MODES
 					.filter((m) => m.startsWith(second))
@@ -8587,6 +8800,10 @@ export default function (pi: ExtensionAPI) {
 		async handler(args, ctx) {
 			const parts = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
 			const sub = parts[0] ?? "";
+			if (!sub && ctx.mode === "tui") {
+				await openSettingsPanel(ctx);
+				return;
+			}
 			if (!sub || sub === "status") {
 				notifyToolStatus(ctx);
 				return;
@@ -8611,6 +8828,20 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
+
+			if (sub === "live") {
+				const next = booleanMode(parts[1], liveToolPreviewEnabled());
+				if (next === undefined) {
+					if (ctx.hasUI) ctx.ui.notify(`Usage: /cc-tools live ${TOOL_BOOL_MODES.join("|")}`, "error");
+					return;
+				}
+				if (next !== "status") writeSettingsKey("liveToolPreview", next);
+				if (ctx.hasUI) {
+					ctx.ui.setToolsExpanded(ctx.ui.getToolsExpanded());
+					ctx.ui.notify(`Live output: ${liveToolPreviewEnabled() ? "on" : "off"}`, "info");
+				}
+				return;
+			}
 
 			if (sub === "intent") {
 				const arg = parts[1] ?? "status";
@@ -8755,7 +8986,7 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 	};
-	pi.registerCommand("cc-theme", {
+	registerCommand("cc-theme", {
 		description: "Follow the terminal's colors (terminal on|off), or toggle whether tool chrome / diff colors follow the pi theme",
 		getArgumentCompletions(prefix) {
 			if (prefix.startsWith("terminal ")) {

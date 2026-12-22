@@ -23,6 +23,30 @@ Click a row (in pi's fullscreen mode) or press `Ctrl+O` to see every call and it
 
 Built-in tools (`read`, `bash`, `grep`, `find`, `ls`, `edit`, `write`), MCP tools, OpenAI-style tools such as `apply_patch`, `webfetch` and `web_search`, and any custom tool all use the same row layout.
 
+## Code Mode
+
+A Code Mode script is one row: the first line of the script, what it did, and the first line it printed.
+
+```
+● Codemode const files = await tools.grep({ pattern: "TODO", path: "src" });
+  ├ Searched 1 pattern, read 2 files, ran 1 shell command · 1 failed
+  └ 2 files +2 lines (ctrl+o to toggle)
+```
+
+Expand it for the highlighted script, every call with its status and time, and the full output. Model calls show their cost.
+
+## Other packages
+
+These packages' tools show their results in the row, instead of a line count:
+
+| Package | Row shows |
+| --- | --- |
+| [pi-subagents](https://www.npmjs.com/package/pi-subagents) | Each agent's status, current tool, tool uses, tokens and time |
+| [@tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents) | The same, plus its Agents panel (see [Subagents](#subagents)) |
+| [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) | Your answers |
+| [@juicesharp/rpiv-todo](https://www.npmjs.com/package/@juicesharp/rpiv-todo) | The task that changed, or the list with progress |
+| [pi-background-tasks](https://www.npmjs.com/package/pi-background-tasks) | The task id and its log file |
+
 ## Diffs
 
 `edit` and `write` show the change as a diff with syntax highlighting and word-level marks. Several edits to one file are listed one after the other. On wide terminals the diff can also use a side-by-side layout.
@@ -72,7 +96,7 @@ Your previous theme is saved when the extension switches. `/cc-theme terminal of
 
 ## Subagents
 
-With [pi-subagents](https://github.com/tintinweb/pi-subagents), `Agent` calls get the same treatment. Parallel agents fold into `Launching 2 agents…`, the spinner names the agent it is waiting for, and the expanded row shows each agent's tool uses, tokens, time and result. Completion notices and the Agents panel use the same dots and connectors as tool rows.
+With [@tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents), `Agent` calls get the same treatment. Parallel agents fold into `Launching 2 agents…`, the spinner names the agent it is waiting for, and the expanded row shows each agent's tool uses, tokens, time and result. Completion notices and the Agents panel use the same dots and connectors as tool rows.
 
 ![Two agents reviewing a project](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/subagents.gif)
 
@@ -88,12 +112,14 @@ With [pi-subagents](https://github.com/tintinweb/pi-subagents), `Agent` calls ge
 
 | Command | What it does |
 | --- | --- |
-| `/cc-tools` | Show the current tool settings |
+| `/cc-tools` | Open the settings panel |
+| `/cc-tools status` | Print the current settings |
 | `/cc-tools outlines`, `transparent`, `default` | Tool row style: rules around each tool, no rules (default), or pi's own backgrounds |
 | `/cc-tools group on`, `off`, `toggle` | Fold consecutive tool calls into one row |
 | `/cc-tools thinking live`, `full`, `latest` | How finished thinking is shown |
 | `/cc-tools thinking preview 5` or `off` | In live/latest with thinking collapsed, show only the last 1–20 rendered lines while streaming. Off by default. Ctrl+T expands the full text. |
 | `/cc-tools intent off`, `model`, `local`, `status` | Where bash labels come from; applies after `/reload` |
+| `/cc-tools live on`, `off`, `toggle` | Show the latest output lines while a tool runs |
 | `/cc-tools detail on`, `off`, `toggle` | Higher preview limits, same as `Ctrl+Shift+O` |
 | `/cc-theme terminal on`, `off`, `status` | Follow the terminal's colors, or go back to your previous theme |
 | `/cc-theme on`, `off`, `toggle`, `status` | Derive the extension's colors from the pi theme, or use a fixed Claude palette |

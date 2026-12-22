@@ -5,12 +5,20 @@
 
 ## Unreleased
 
+### Added
+
+- **Code Mode rows.** A script shows its first line, what it did ("Searched 1 pattern, read 2 files") and the first line it printed. Expanded, it shows the highlighted script, every call with status, time and cost, and the full output.
+- **`/cc-tools` opens a settings panel**; `/cc-tools status` prints the settings as before. The idea comes from [@timvdhoorn](https://github.com/timvdhoorn)'s #10.
+- `/cc-tools live on|off` shows the latest output lines while a tool runs.
+- Results from `pi-subagents`, `@juicesharp/rpiv-ask-user-question`, `@juicesharp/rpiv-todo` and `pi-background-tasks` appear in the row: agent status, answers, tasks, task ids.
+
 ### Faster
 
-- Streaming a long answer redraws about 8 times faster (3.9 ms to 0.5 ms per update in a 450-row chat on an M-series Mac), and live thinking about 3 times faster. Messages keep their parsed Markdown between updates, so only the block being written is drawn again. The output is unchanged.
+- Streaming a long answer redraws about 7 times faster (3.7 ms to 0.5 ms per update in a 450-row chat on an M4), and live thinking about 4 times faster (1.6 ms to 0.4 ms). Messages keep their parsed Markdown between updates, so only the block being written is drawn again. The output is unchanged.
 
 ### Changed
 
+- A one-line result from a custom tool is shown as it is, not as "1 line returned".
 - The GitHub repository is now [`FammasMaz/pi-claude-code-ui`](https://github.com/FammasMaz/pi-claude-code-ui), matching the npm name. Old `pi-cc-tools` links redirect.
 - The package ships its MIT `LICENSE` file, and lists a preview video and image for the [pi package gallery](https://pi.dev/packages).
 
