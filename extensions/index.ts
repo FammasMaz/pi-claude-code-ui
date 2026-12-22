@@ -4411,7 +4411,7 @@ function syncToolCallStatus(ctx: any): void {
 		clearBlinkTimer(ctx);
 		return;
 	}
-	setToolStatus(ctx, ctx.isError ? "error" : "success");
+	setToolStatus(ctx, ctx.isError || ctx.state?._rowFailed === true ? "error" : "success");
 	clearBlinkTimer(ctx);
 }
 
@@ -7449,7 +7449,8 @@ function branchTree(blocks: string[], theme: Theme): string {
 }
 
 function detailDot(status: DetailRow["status"], theme: Theme): string {
-	return status ? `${themeStatusDot(theme, status === "ok" ? "success" : status === "error" ? "error" : "muted")} ` : "";
+	// The dot is bold; the text after it is not.
+	return status ? `${themeStatusDot(theme, status === "ok" ? "success" : status === "error" ? "error" : "muted")}\x1b[22m ` : "";
 }
 
 function formatDetailRow(row: DetailRow, expanded: boolean, theme: Theme): string {
@@ -7473,7 +7474,13 @@ function renderPackageToolResult(name: string, result: any, expanded: boolean, i
 		if (ctx?.state?._toolStatus === "pending") setupBlinkTimer(ctx);
 	} else {
 		clearBlinkTimer(ctx);
-		setToolStatus(ctx, rows.some((row) => row.status === "error") ? "error" : "success");
+		const failed = rows.some((row) => row.status === "error");
+		setToolStatus(ctx, failed ? "error" : "success");
+		// The header above was drawn before this result was read; draw it again with a red dot.
+		if (failed && ctx.state && ctx.state._rowFailed !== true) {
+			ctx.state._rowFailed = true;
+			queueMicrotask(() => ctx.invalidate?.());
+		}
 	}
 	const blocks = rows.map((row) => formatDetailRow(row, expanded, theme));
 	// An agent's report is the result's text; the rows only say how each run went.
