@@ -375,20 +375,52 @@ function copySkipCodeIndent(line: string): string {
 		: line;
 }
 
+// A streaming message is redrawn for every token with almost all of its lines unchanged, so the
+// per-line work below is remembered by line. Only for functions of the line alone.
+const LINE_MEMO_MAX = 4096;
+function memoizeByLine<T>(compute: (line: string) => T): (line: string) => T {
+	const cache = new Map<string, T>();
+	return (line) => {
+		const hit = cache.get(line);
+		if (hit !== undefined || cache.has(line)) return hit as T;
+		if (cache.size >= LINE_MEMO_MAX) cache.clear();
+		const value = compute(line);
+		cache.set(line, value);
+		return value;
+	};
+}
+
+/** The same, for work that also depends on `key` (width, colors): a new key starts over. */
+function memoizeByLineAndKey<T>(compute: (line: string, width: number) => T): (line: string, width: number, key: string) => T {
+	let current: string | undefined;
+	let currentWidth = 0;
+	let memo = memoizeByLine((line) => compute(line, currentWidth));
+	return (line, width, key) => {
+		if (current !== key || currentWidth !== width) {
+			current = key;
+			currentWidth = width;
+			memo = memoizeByLine((text) => compute(text, width));
+		}
+		return memo(line);
+	};
+}
+
+const cleanRenderedTextLine = memoizeByLine((line) => stripRenderedHeadingMarkers(line).replace(/###/g, ""));
+
 function stripRenderedHeadingMarkers(line: string): string {
 	return line.replace(/^((?:\x1b\[[0-9;]*m|[ \t])*)#{3,6}[ \t]*((?:\x1b\[[0-9;]*m)*)/, "$1$2");
 }
 
 const PLAIN_FENCE_LANGS = new Set(["text", "txt", "plain", "plaintext", ""]);
 
-function parseRenderedFenceLine(line: string): { kind: "open" | "close"; language: string } | undefined {
+const parseRenderedFenceLine = memoizeByLine((line): { kind: "open" | "close"; language: string } | undefined => {
 	const plain = stripAnsi(line).trim();
 	if (plain === "```") return { kind: "close", language: "" };
 	if (!plain.startsWith("```")) return undefined;
 	const rest = plain.slice(3).trim();
 	if (rest.includes("`")) return undefined;
 	return { kind: "open", language: rest };
-}
+});
 
 function formatCodeBlockLanguageLabel(language: string): string {
 	const raw = language.trim();
@@ -443,7 +475,8 @@ function applyTerminalCopyZones(lines: string[]): string[] {
 	const out: string[] = [];
 	let inZone = false;
 	for (const line of lines) {
-		if (isCopyExcludedChromeLine(line)) {
+		const kind = copyLineKind(line);
+		if (kind === "chrome") {
 			if (inZone) {
 				out[out.length - 1] += OSC133_ZONE_END;
 				inZone = false;
@@ -451,8 +484,7 @@ function applyTerminalCopyZones(lines: string[]): string[] {
 			out.push(line);
 			continue;
 		}
-		const payload = copyPayloadForLine(line);
-		if (!payload) {
+		if (kind === "blank") {
 			out.push(line);
 			continue;
 		}
@@ -472,6 +504,9 @@ function applyTerminalCopyZones(lines: string[]): string[] {
 function isCopyExcludedChromeLine(line: string): boolean {
 	return isCodeBoxChromeLine(line) || isUserMessageChromeLine(line);
 }
+
+const copyLineKind = memoizeByLine((line): "chrome" | "blank" | "text" =>
+	isCopyExcludedChromeLine(line) ? "chrome" : copyPayloadForLine(line) ? "text" : "blank");
 
 function copyPayloadForLine(line: string): string | undefined {
 	if (isCopyExcludedChromeLine(line)) return undefined;
@@ -515,14 +550,16 @@ function borderedCodeBlockLine(line: string, width: number): string {
 	return `${left}${code}${padding}${right}`;
 }
 
+const boxedCodeLine = memoizeByLineAndKey((line, width) => padRenderedLineToWidth(borderedCodeBlockLine(line, width), width));
+
 function boxRenderedCodeBlock(bodyLines: string[], language: string, width: number): string[] {
 	const safeWidth = Math.max(4, Number.isFinite(width) ? Math.floor(width) : 0);
-	const framed = [
-		`${COPY_DROP_LINE}${roundedCodeBlockTop(safeWidth, language)}`,
-		...bodyLines.map((line) => borderedCodeBlockLine(line, safeWidth)),
-		`${COPY_DROP_LINE}${roundedCodeBlockBottom(safeWidth)}`,
+	const key = `${BORDER_COLOR}:${terminalColumnCeiling()}`;
+	return [
+		padRenderedLineToWidth(`${COPY_DROP_LINE}${roundedCodeBlockTop(safeWidth, language)}`, safeWidth),
+		...bodyLines.map((line) => boxedCodeLine(line, safeWidth, key)),
+		padRenderedLineToWidth(`${COPY_DROP_LINE}${roundedCodeBlockBottom(safeWidth)}`, safeWidth),
 	];
-	return framed.map((line) => padRenderedLineToWidth(line, safeWidth));
 }
 
 function sanitizeRenderedTextBlockLines(lines: string[], width?: number): string[] {
@@ -556,7 +593,7 @@ function sanitizeRenderedTextBlockLines(lines: string[], width?: number): string
 			i++;
 			continue;
 		}
-		result.push(stripRenderedHeadingMarkers(lines[i]).replace(/###/g, ""));
+		result.push(cleanRenderedTextLine(lines[i]));
 		i++;
 	}
 	return result;
@@ -2898,9 +2935,17 @@ function appendMarkdownSegment(
 	text: string,
 	theme: MarkdownThemeLike,
 	options?: MarkdownOptions,
+	previous?: ParagraphSegment[],
 ): void {
 	if (!text.trim()) return;
 	const normalized = shouldFormatStandaloneMath(text) ? formatMathForDisplay(text, false) : replaceInlineMath(text);
+	// Pi's Markdown reuses its unchanged blocks between renders, so a streaming one is kept.
+	const kept = previous?.[segments.length];
+	if (kept?.kind === "markdown") {
+		if ((kept.md as any).text !== normalized) kept.md.setText(normalized);
+		segments.push(kept);
+		return;
+	}
 	segments.push({ kind: "markdown", md: new Markdown(normalized, 0, 0, theme, undefined, options) });
 }
 
@@ -2908,10 +2953,11 @@ function buildParagraphSegments(
 	text: string,
 	theme: MarkdownThemeLike,
 	options?: MarkdownOptions,
+	previous?: ParagraphSegment[],
 ): ParagraphSegment[] {
 	const segments: ParagraphSegment[] = [];
 	if (!hasDisplayMathMarkers(text)) {
-		appendMarkdownSegment(segments, text, theme, options);
+		appendMarkdownSegment(segments, text, theme, options, previous);
 		return segments;
 	}
 	const scanLoose = shouldScanLooseBracketMath(text);
@@ -2935,13 +2981,13 @@ function buildParagraphSegments(
 			next = findNextDisplayMathBlock(text, scanFrom, scanLoose);
 		}
 		if (!next) break;
-		appendMarkdownSegment(segments, text.slice(cursor, next.index), theme, options);
+		appendMarkdownSegment(segments, text.slice(cursor, next.index), theme, options, previous);
 		const raw = text.slice(next.contentStart, next.contentEnd).trim();
 		if (raw) segments.push({ kind: "math", raw });
 		cursor = next.endIndex;
 		scanFrom = next.endIndex;
 	}
-	appendMarkdownSegment(segments, text.slice(cursor), theme, options);
+	appendMarkdownSegment(segments, text.slice(cursor), theme, options, previous);
 	return segments;
 }
 
@@ -3022,15 +3068,55 @@ function renderMathBlock(raw: string, width: number, theme: MarkdownThemeLike): 
 		.flatMap((line) => wrapTextWithAnsi(theme.bold(line), safeWidth));
 }
 
+const isTaskStatusLine = memoizeByLine((line) => /\b(?:transcript:|No output\.|Wrapped up)/.test(stripAnsi(line)));
+/** Whether the paragraph's ● may go on this line: not blank, not a code box edge. */
+const canCarryDot = memoizeByLine((line) => !!stripAnsi(line).trim() && !isCodeBoxChromeLine(line));
+
+function padParagraphLine(line: string, width: number): string {
+	const gap = width - visibleWidth(line);
+	return gap > 0 ? line + " ".repeat(gap) : gap < 0 ? truncateToWidth(line, width, "", false) : line;
+}
+const gutterParagraphLine = memoizeByLineAndKey((line, width) => padParagraphLine(`${copySkip("   ")}${line}`, width));
+
+/** Whether a paragraph built with `a` draws the same as one built with `b`. */
+function sameMarkdownOptions(a: MarkdownOptions, b: MarkdownOptions): boolean {
+	const left = (a ?? {}) as Record<string, unknown>;
+	const right = (b ?? {}) as Record<string, unknown>;
+	const keys = Object.keys(left);
+	return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
+}
+
 class DottedParagraph {
+	private text: string;
 	private segments: ParagraphSegment[];
+	private sourceTheme: MarkdownThemeLike;
 	private markdownTheme: MarkdownThemeLike;
+	private options?: MarkdownOptions;
 	private cachedWidth?: number;
 	private cachedLines?: string[];
 
-	constructor(text: string, markdownTheme: MarkdownThemeLike, options?: MarkdownOptions) {
-		this.markdownTheme = copySafeMarkdownTheme(markdownTheme);
-		this.segments = buildParagraphSegments(stripTransientMagicContextTags(text), this.markdownTheme, options);
+	constructor(text: string, sourceTheme: MarkdownThemeLike, options?: MarkdownOptions) {
+		this.sourceTheme = sourceTheme;
+		this.options = options;
+		this.markdownTheme = copySafeMarkdownTheme(sourceTheme);
+		this.text = stripTransientMagicContextTags(text);
+		this.segments = buildParagraphSegments(this.text, this.markdownTheme, options);
+	}
+
+	/** Show `text` instead, keeping the parsed blocks; false when this paragraph can't be reused. */
+	update(text: string, markdownTheme: MarkdownThemeLike, options?: MarkdownOptions): boolean {
+		if (markdownTheme !== this.sourceTheme || !sameMarkdownOptions(options, this.options)) return false;
+		const next = stripTransientMagicContextTags(text);
+		// The options hold a live transform (streaming or not), so the same text can draw differently.
+		this.cachedLines = undefined;
+		this.cachedWidth = undefined;
+		if (next === this.text) {
+			for (const segment of this.segments) if (segment.kind === "markdown") segment.md.setText((segment.md as any).text);
+			return true;
+		}
+		this.text = next;
+		this.segments = buildParagraphSegments(next, this.markdownTheme, options, this.segments);
+		return true;
 	}
 
 	invalidate(): void {
@@ -3062,22 +3148,11 @@ class DottedParagraph {
 				? renderMathBlock(segment.raw, contentWidth, this.markdownTheme)
 				: sanitizeRenderedTextBlockLines(segment.md.render(contentWidth), contentWidth);
 		});
-		const looksLikeTaskStatus = lines.some((line) => /\b(?:transcript:|No output\.|Wrapped up)/.test(stripAnsi(line)));
-		const displayLines = looksLikeTaskStatus ? lines.map(normalizeLeadingCheckGlyph) : lines;
-		let dotPlaced = false;
-		const gutter = copySkip("   ");
-		const rendered = displayLines.map((line: string) => {
-			if (!stripAnsi(line).trim()) return `${gutter}${line}`;
-			if (isCodeBoxChromeLine(line)) return `${gutter}${line}`;
-			if (!dotPlaced) {
-				dotPlaced = true;
-				return `${copySkip(" ● ")}${line}`;
-			}
-			return `${gutter}${line}`;
-		}).map((line) => {
-			const gap = safeWidth - visibleWidth(line);
-			return gap > 0 ? line + " ".repeat(gap) : gap < 0 ? truncateToWidth(line, safeWidth, "", false) : line;
-		});
+		const displayLines = lines.some(isTaskStatusLine) ? lines.map(normalizeLeadingCheckGlyph) : lines;
+		const dotIndex = displayLines.findIndex(canCarryDot);
+		const rendered = displayLines.map((line, index) => index === dotIndex
+			? padParagraphLine(`${copySkip(" ● ")}${line}`, safeWidth)
+			: gutterParagraphLine(line, safeWidth, ""));
 		this.cachedWidth = width;
 		this.cachedLines = rendered;
 		return rendered;
@@ -3118,6 +3193,8 @@ function replaceHiddenThinkingPlaceholders(container: { children?: any[] }, mess
 	}
 }
 
+const gutterThinkingLine = memoizeByLineAndKey((line, width) => clampLineWidth(`${copySkip("   ")}${line}`, width));
+
 class ThinkingParagraph {
 	private text: string;
 	private hovered = false;
@@ -3126,7 +3203,9 @@ class ThinkingParagraph {
 	private cachedHovered = false;
 	private chromeEpoch = -1;
 	private options?: MarkdownOptions;
-	readonly previewLines: number;
+	/** Kept between updates for the blocks it already parsed; its colors are fixed, see thinkingMarkdown(). */
+	private md?: { color: string; markdown: InstanceType<typeof Markdown> };
+	previewLines: number;
 
 	setHovered(hovered: boolean): void {
 		if (this.hovered === hovered) return;
@@ -3148,8 +3227,20 @@ class ThinkingParagraph {
 		this.previewLines = previewLines;
 	}
 
+	/** Show `text` instead, keeping the parsed blocks; false when this paragraph can't be reused. */
+	update(text: string, options?: MarkdownOptions, previewLines = 0): boolean {
+		if (!sameMarkdownOptions(options, this.options)) return false;
+		this.text = prefixThinkingLine(stripTransientMagicContextTags(text), undefined);
+		this.previewLines = previewLines;
+		this.md?.markdown.setText(this.text);
+		this.cachedWidth = undefined;
+		this.cachedLines = undefined;
+		return true;
+	}
+
 	private thinkingMarkdown(): InstanceType<typeof Markdown> {
 		const DIM_FG = WORKED_LINE_FG;
+		if (this.md?.color === DIM_FG) return this.md.markdown;
 		const wrap = (s: string) => `${DIM_FG}${s}`;
 		const wrapPlain = (s: string) => wrap(stripAnsi(s));
 		const plainTheme: ConstructorParameters<typeof Markdown>[3] = {
@@ -3173,10 +3264,13 @@ class ThinkingParagraph {
 			italic: false,
 			color: (s: string) => `${DIM_FG}${s}`,
 		};
-		return new Markdown(this.text, 0, 0, plainTheme, plainStyle, this.options);
+		const markdown = new Markdown(this.text, 0, 0, plainTheme, plainStyle, this.options);
+		this.md = { color: DIM_FG, markdown };
+		return markdown;
 	}
 
 	invalidate(): void {
+		this.md?.markdown.invalidate();
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
 		this.chromeEpoch = -1;
@@ -3210,17 +3304,14 @@ class ThinkingParagraph {
 		const allLines = sanitizeRenderedTextBlockLines(md.render(safeWidth - PREFIX_W), safeWidth - PREFIX_W);
 		const lines = this.previewLines ? allLines.slice(-this.previewLines) : allLines;
 		const displayLines = this.hovered ? lines.map((line) => brightenRenderedLine(line)) : lines;
-		let symbolPlaced = false;
-		const gutter = copySkip("   ");
-		const rendered = displayLines.map((line: string) => {
-			if (!symbolPlaced && stripAnsi(line).trim()) {
-				symbolPlaced = true;
-				// The "Thinking: " label is presentation added by prefixThinkingLine, not the thought.
-				const unlabeled = line.replace(/^((?:\x1b\[[0-9;]*m)*)Thinking: /, (_match, esc: string) => `${esc}${copySkip("Thinking: ")}`);
-				return `${copySkip(` ${prefix} `)}${unlabeled}`;
-			}
-			return `${gutter}${line}`;
-		}).map((line) => clampLineWidth(line, safeWidth));
+		const symbolIndex = displayLines.findIndex((line) => stripAnsi(line).trim());
+		const ceiling = String(terminalColumnCeiling());
+		const rendered = displayLines.map((line, index) => {
+			if (index !== symbolIndex) return gutterThinkingLine(line, safeWidth, ceiling);
+			// The "Thinking: " label is presentation added by prefixThinkingLine, not the thought.
+			const unlabeled = line.replace(/^((?:\x1b\[[0-9;]*m)*)Thinking: /, (_match, esc: string) => `${esc}${copySkip("Thinking: ")}`);
+			return clampLineWidth(`${copySkip(` ${prefix} `)}${unlabeled}`, safeWidth);
+		});
 		this.cachedWidth = width;
 		this.cachedHovered = this.hovered;
 		this.cachedLines = rendered;
@@ -3750,6 +3841,10 @@ function patchAssistantMessages(): void {
 			replaceHiddenThinkingPlaceholders(container, message);
 		}
 		const mdTheme = (this as any).markdownTheme;
+		// The wrappers of the previous update, by position: a streaming message mostly grows its last one.
+		const previousParagraphs: Array<DottedParagraph | ThinkingParagraph | undefined> = (this as any)[PARAGRAPHS_KEY] ?? [];
+		const paragraphs: typeof previousParagraphs = [];
+		(this as any)[PARAGRAPHS_KEY] = paragraphs;
 		for (let i = container.children.length - 1; i >= 0; i--) {
 			const child = container.children[i];
 			const inner = (child as any)?.child ?? child;
@@ -3760,14 +3855,22 @@ function patchAssistantMessages(): void {
 				const isThinking = !!(inner as any).defaultTextStyle?.italic;
 				if (isThinking) {
 					const style = (inner as any).defaultTextStyle;
-					const replacement = new ThinkingParagraph(text, mdTheme, style, options, previewLines);
+					const kept = previousParagraphs[i];
+					const replacement = kept instanceof ThinkingParagraph && kept.update(text, options, previewLines)
+						? kept
+						: new ThinkingParagraph(text, mdTheme, style, options, previewLines);
+					paragraphs[i] = replacement;
 					if ((child as any)?.child !== undefined) {
 						(child as any).child = replacement;
 					} else {
 						container.children[i] = replacement;
 					}
 				} else {
-					const replacement = new DottedParagraph(text, mdTheme, options);
+					const kept = previousParagraphs[i];
+					const replacement = kept instanceof DottedParagraph && kept.update(text, mdTheme, options)
+						? kept
+						: new DottedParagraph(text, mdTheme, options);
+					paragraphs[i] = replacement;
 					if ((child as any)?.child !== undefined) {
 						(child as any).child = replacement;
 					} else {
@@ -3815,6 +3918,7 @@ function patchAssistantMessages(): void {
 	proto[ASSISTANT_PATCH_FLAG] = true;
 }
 
+const PARAGRAPHS_KEY = Symbol.for("pi-claude-style-tools:paragraphs");
 const THINKING_HOVER_KEY = Symbol.for("pi-claude-style-tools:thinking-hover");
 
 function thinkingVisualChild(child: any): any {

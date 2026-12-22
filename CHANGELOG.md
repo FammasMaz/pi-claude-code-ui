@@ -5,6 +5,10 @@
 
 ## Unreleased
 
+### Faster
+
+- Streaming a long answer redraws about 8 times faster (3.9 ms to 0.5 ms per update in a 450-row chat on an M-series Mac), and live thinking about 3 times faster. Messages keep their parsed Markdown between updates, so only the block being written is drawn again. The output is unchanged.
+
 ### Changed
 
 - The GitHub repository is now [`FammasMaz/pi-claude-code-ui`](https://github.com/FammasMaz/pi-claude-code-ui), matching the npm name. Old `pi-cc-tools` links redirect.
