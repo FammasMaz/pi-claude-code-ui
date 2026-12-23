@@ -3,6 +3,72 @@
 > [!IMPORTANT]
 > **1.0.69 — package rename (permanent).** Canonical npm name is now [`pi-claude-code-ui`](https://www.npmjs.com/package/pi-claude-code-ui). `pi-claude-style-tools` is legacy and will not receive further releases. Install with `pi install npm:pi-claude-code-ui` or `npm i pi-claude-code-ui`.
 
+## Unreleased
+
+> [!WARNING]
+> **Needs pi 1.0.1 or newer.** On an older pi the extension says so and turns itself off.
+
+### Added
+
+- **Any diff can be seen in full.** Click `… (N more diff lines)` in an open row (pi's fullscreen mode), or use `/cc-tools diff` for the latest one. The window scrolls through every saved line, wraps long lines instead of cutting them, and goes to the other diffs with `←` and `→`.
+- **File names in tool rows are links in pi's regular mode**, opened with the terminal's own key and click, such as Command. In fullscreen mode a click still opens the row.
+- **A `todo` or `ask_user_question` call that failed only according to its details is red**, as `subagent` and `Agent` calls are.
+
+### Changed
+
+- **`readOutputMode`, `searchOutputMode` and `mcpOutputMode` work as documented.** Until now they were ignored, or cut off an opened row too. A closed `read` or MCP row now previews its first lines, each cut to one row, and a closed `read` image shows. An explicit `"searchOutputMode": "preview"`, which the old example config had, now shows results under every search, cut the same way; the default is `count`. `hidden` rows can be opened.
+- **An opened row shows up to `expandedPreviewMaxLines` lines**, not the collapsed preview's eight.
+- **A closed Codemode row that called tools no longer shows the first line it printed**, which mostly repeats what those tools returned. When the script failed it shows why.
+- **No built-in tool is registered again.** Pi runs all of them, with the parameters, instructions and results of the version you have, and the extension draws them. This is what `read`, `grep`, `find` and `ls` have done since 1.0.116.
+- **`write` runs as pi ships it.** The previous text is read inside pi's queue for that file, so parallel writes each show what they replaced. If an extension changes a write's path or content, the row shows what was written.
+- **`edit` runs as pi ships it**, so it accepts every argument form pi does. The lines a row shows before the edit runs are looked up once, when the model has finished its message. If an extension changes an edit, the row shows what was changed.
+- **`bash` runs as pi ships it**, so `shellCommandPrefix` and `shellPath` from your pi settings now apply; earlier versions ignored them. A row reads `sed -i`, heredocs and the like as file changes only in plain bash.
+- **A trusted project's `.pi/settings.json` overrides your user settings**, and an untrusted one is ignored. Until now user settings won, and trust was not checked. This includes `bashIntent`.
+- **A tool of another extension that draws its call, its result and its own frame keeps its look.**
+- Settings are written under the same lock pi uses, which adds `proper-lockfile` as a dependency.
+- **A bash row drawn as a file change tells when the command also printed something**, as `3 lines of output (ctrl+o to toggle)` below the diff.
+- **Large diffs no longer hold up pi.** A diff shows at once and never changes its height; colors that take longer follow a moment later. Opening 200 diffs at once takes about 0.2 s, and in fullscreen mode the latest ones get their colors first.
+- **An opened diff shows up to `expandedPreviewMaxLines` lines**, not 150. The diffs of one call share them, and a diff that is cut off tells how to see all of it.
+- **`powershell` rows share the bash look**, as `PS> Get-ChildItem`.
+- A closed `web_search` row from pi-web-access tells how many sources it found and how many queries failed, as `6 sources from 2 of 3 queries`.
+
+### Fixed
+
+- **Pi no longer exits when two calls of a tool in a row have a path, pattern or command that is not text**, such as `grep` with the pattern `123`. Pi saves the call, so the session could not be opened again either. A single such call keeps the look of its row.
+- **Pi no longer exits in a very narrow window** (regular mode) whose width is less than that of a `Thought for 12s` row.
+- **Text from files, tools and models no longer reaches the terminal as commands.** A file read by pi could set the clipboard or clear the screen. Pi cleans tool output before drawing it; these rows did not. Colors in the output of a command stay.
+- **Tool rows keep their look while `/reload` or `/new` runs**, instead of turning into pi's green and red panels for a moment.
+- **A running Codemode row no longer jumps.** The line below it went away each time a call ended, until the next one began or the script was done. It now shows the last call until then.
+- **Long commands no longer make the screen jump while they run.** The working line, the live output of a closed row, the rows of running agents and the header of a `sed -i` or heredoc row are cut to one line instead of wrapping for a moment. The working line keeps its time, and its token count where there is room.
+- **`diffTheme` takes a Shiki theme**, as documented. It was ignored.
+- **Closing an image row leaves the other images on screen** (Kitty graphics). Taking one image away used to clear them all.
+- **An image in an open group no longer covers the rows below it.**
+- **Text such as `§1§` is no longer cut out of what you read.** Only the tag Magic Context puts at the start of a line is hidden, so `ctx_reduce` rows name the tags they dropped again.
+- **Icons of terminal fonts in output and file names stay as they are.** A few of them (`U+E000` to `U+E003`) were lost or moved to the start of the line.
+- `/cc-theme on` and `off` recolor the rows already on screen.
+- While a message streams, each of its thinking blocks opens and closes on its own.
+- A bash row that nothing is known about, such as a command run by another extension, shows its output instead of what the command text says it wrote.
+- A `read` row says when the model cannot see the image.
+- Diffs of `.mts`, `.cts`, `.jsonc`, `.fish`, `Dockerfile` and every other kind of file pi knows have syntax colors, also in sessions saved earlier.
+- A changed line that wraps keeps the marks on its changed words, and control characters in a file show as symbols instead of reaching the terminal.
+- `apply_patch` diffs appear in HTML exports.
+- A bash row restored from history keeps its time on pi 1.10.
+- On pi 1.11, file links in thinking open as they do in the answer, and an edit row finds its lines in a file whose name starts with `@` or holds a Unicode space.
+- An `apply_patch` row restored from history shows its diff again, and no longer guesses line numbers from what the file holds now.
+- An `edit` that was blocked or failed no longer claims a line number.
+- An opened bash row shows its output in every `bashOutputMode`, up to `expandedPreviewMaxLines` instead of ten lines. A closed row in `preview` mode shows output again.
+- A bash row restored from history shows the command when opened, and keeps `Create`, `Write` or `Edit` as it was.
+- A shell command that fails after changing a file shows the diff. Changes that cannot be read, such as in a binary file, are no longer reported as "no changes".
+- A `write` row restored from history keeps `Create` or `Write` as it was; it used to depend on whether the file exists now. A file that cannot be read is no longer called new.
+- Paths in tool rows are shortened against the session's folder, not the folder pi was started in.
+- Searches no longer count context lines, pi's truncation notice, "No matches found" or an error as a match, and `read` no longer counts pi's notice as file content.
+- A closed row of a failed `edit` or `write` shows the first line of the error, as other rows do, instead of all the arguments pi repeats after it.
+- `/cc-tools thinking preview 5` is sent as typed. With the completions open, Enter used to drop the `5`.
+- A row that another extension wraps in its own look shows the diff of an `edit` or `apply_patch` from history, the line numbers of an edit and whether a file is new. `/cc-tools diff` and a click open its diffs too.
+- A running `subagent` row no longer counts lines.
+- Choosing a color in the completions of `/cc-spinner verb` or `status` keeps that word, instead of leaving `/cc-spinner accent`.
+- **`Write a.ts (2 lines)` no longer counts the line break at the end as another line**, and one line reads `1 line`. A new empty file reads `new file`, not `no changes • 1 hunk • new file`.
+
 ## 1.0.118 — 2026-12-22
 
 ### Added
