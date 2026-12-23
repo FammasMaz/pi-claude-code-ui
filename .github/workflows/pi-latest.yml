@@ -22,17 +22,15 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            scripts/modern/package-lock.json
-      - run: npm ci
+            scripts/hosts/1.11.0/package-lock.json
+      - run: npm ci --ignore-scripts
       - name: Install the newest pi
         run: |
           version=$(npm view @earendil-works/pi-coding-agent version)
           echo "PI_TEST_VERSION=$version" >> "$GITHUB_ENV"
-          npm install --prefix scripts/modern --no-save \
+          npm install --ignore-scripts --prefix scripts/hosts/1.11.0 --no-save \
             "@earendil-works/pi-coding-agent@$version" "@earendil-works/pi-tui@$version"
-      - run: npm run test:modern
-      - run: npm run test:fullscreen
-      - run: npm run test:fullscreen-copy
+      - run: npm run test:hosts -- 1.11.0
       - name: Open an issue
         if: failure()
         env:
