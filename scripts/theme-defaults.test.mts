@@ -1,4 +1,4 @@
-import { toolRegistry } from "./tool-registry.mjs";
+import { hostApi, rowRenderers, startToolSession } from "./host-api.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
@@ -22,14 +22,15 @@ const settings = () => JSON.parse(readFileSync(settingsPath, "utf8"));
 const { ToolExecutionComponent } = await import("@earendil-works/pi-coding-agent");
 const { Container } = await import("@earendil-works/pi-tui");
 const themes = await import("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
-const { contrastRatio } = await import("../extensions/theme-colors.ts");
+const { contrastRatio, terminalDefaultColors } = await import("../extensions/presentation/theme-colors.ts");
 themes.initTheme("dark", false);
 
-const { tools, registration, rendererFor } = toolRegistry({ modern: true });
+const tools = new Map<string, any>();
 const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
 const commands = new Map<string, any>();
 const fakePi = {
-	...registration,
+	...hostApi,
+	registerTool: (tool: any) => tools.set(tool.name, tool),
 	registerCommand: (name: string, command: any) => commands.set(name, command),
 	registerShortcut() {},
 	on: (event: string, handler: any) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
@@ -61,28 +62,35 @@ const ui = {
 	invalidate() {},
 	requestRender() {},
 };
-const ctx = { hasUI: true, ui };
+const ctx = { hasUI: true, ui, mode: "tui", sessionManager: {}, isProjectTrusted: () => false };
 async function sessionStart() {
 	for (const handler of handlers.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
 }
 
 test.after(() => {
-	// The focus listener puts stdin in flowing mode; let the test process exit.
-	process.stdin.removeAllListeners("data");
-	process.stdin.pause();
+	for (const handler of handlers.get("session_shutdown") ?? []) handler({ reason: "quit" }, ctx);
 	themes.setTheme("dark", false);
 	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 	rmSync(agentDir, { recursive: true, force: true });
 });
 
-// These run in order: the extension caches settings for a few seconds, so the cases that
-// rely on the setting being unset come before the ones that write it.
+/** What a user has saved, and the theme that Pi shows when the session starts. */
+function prepare(saved: object, theme = "dark") {
+	writeFileSync(settingsPath, JSON.stringify(saved));
+	active = theme;
+}
+
+test.beforeEach(() => {
+	prepare({ theme: "dark" });
+	hasSystemTheme = true;
+	setThemeCalls.length = notes.length = 0;
+	ctx.sessionManager = {};
+});
 
 test("terminal colors stay quiet on pi versions without the system theme", async () => {
 	hasSystemTheme = false;
 	await sessionStart();
-	hasSystemTheme = true;
 	assert.deepEqual(setThemeCalls, []);
 	assert.deepEqual(notes.filter((n) => n.type === "error"), [], "no error at startup when nobody asked for it");
 });
@@ -111,28 +119,130 @@ test("by default pi switches to the terminal's colors and remembers the previous
 });
 
 test("/cc-theme terminal off restores the previous theme and keeps it across starts", async () => {
+	prepare({ theme: "system", terminalThemePrevious: "dark" }, "system");
 	await commands.get("cc-theme").handler("terminal off", ctx);
-	assert.deepEqual(setThemeCalls, ["system", "dark"]);
+	assert.deepEqual(setThemeCalls, ["dark"]);
 	assert.equal(settings().terminalTheme, false, "off is stored explicitly, since unset means on");
 
 	await sessionStart();
-	assert.deepEqual(setThemeCalls, ["system", "dark"], "the next start leaves the theme alone");
+	assert.deepEqual(setThemeCalls, ["dark"], "the next start leaves the theme alone");
 });
 
 test("/cc-theme terminal on switches back", async () => {
+	prepare({ theme: "dark", terminalTheme: false });
 	await commands.get("cc-theme").handler("terminal on", ctx);
-	assert.deepEqual(setThemeCalls, ["system", "dark", "system"]);
+	assert.deepEqual(setThemeCalls, ["system"]);
 	assert.equal(settings().terminalTheme, true);
 });
 
-// Connectors: pi 0.79 (the dev dependency) does not report the terminal's colors, so this
-// exercises the fallback: 2:1 contrast against black or white. Pi >= 1.4 uses the terminal's
-// real background (see terminal-theme.test.mts for the blend).
+test("/cc-theme terminal off keeps a light/dark pair, and what it could not restore", async () => {
+	const { configs } = await import("../extensions/session/config.ts");
+	const manager = {}, saved: string[] = [];
+	const config = { values: {}, trusted: false, projectKeys: new Set<string>(), saveTheme: (setting: string) => saved.push(setting) };
+	configs().managers.set(manager, config);
+	const previous = { terminalThemePrevious: "light/dark" };
+	prepare(previous, "system");
+	await commands.get("cc-theme").handler("terminal off", { ...ctx, sessionManager: manager, ui: { ...ui, setTheme: () => ({ success: false }) } });
+	assert.deepEqual(settings(), { terminalTheme: false, ...previous });
+	await commands.get("cc-theme").handler("terminal off", { ...ctx, sessionManager: manager });
+	assert.deepEqual(saved, ["light/dark"], "after Pi has saved the one that is shown");
+	assert.deepEqual(settings(), { terminalTheme: false });
+	assert.match(notes.at(-1)!.message, /restored theme "light\/dark"/);
+	// A trusted project with the same theme: Pi then finds nothing to save, and the user's settings would stay on "system".
+	saved.length = 0;
+	prepare({ terminalThemePrevious: "dark" }, "system");
+	await commands.get("cc-theme").handler("terminal off", { ...ctx, sessionManager: manager });
+	assert.deepEqual([active, saved], ["dark", ["dark"]]);
+	assert.deepEqual(settings(), { terminalTheme: false });
+	for (const [saveTheme, given] of [[config.saveTheme, "light / dark"], [undefined, "light/dark"]] as const) {
+		saved.length = 0;
+		Object.assign(config, { saveTheme });
+		prepare({ terminalThemePrevious: given }, "system");
+		await commands.get("cc-theme").handler("terminal off", { ...ctx, sessionManager: manager });
+		assert.equal(active, "dark");
+		assert.deepEqual(saved, saveTheme ? [given] : []);
+		assert.match(notes.at(-1)!.message, saveTheme ? /theme "light \/ dark"/ : /theme "dark" of "light\/dark"; pick the pair again/);
+	}
+	prepare({ terminalThemePrevious: "light/system" }, "system");
+	await commands.get("cc-theme").handler("terminal off", { ...ctx, sessionManager: manager });
+	assert.equal(settings().terminalThemePrevious, "light/system", "still to be restored");
+});
+
+test("another tool style mixes the diff colors anew", async () => {
+	const { configs } = await import("../extensions/session/config.ts");
+	const { palette } = await import("../extensions/presentation/palette.ts");
+	const manager = {}, config = { values: {}, trusted: false, projectKeys: new Set<string>() };
+	configs().managers.set(manager, config);
+	const added = async (style: string) => {
+		await commands.get("cc-tools").handler(style, { ...ctx, sessionManager: manager });
+		return configs().scope.run({ config, view: false }, () => palette().BG_ADD);
+	};
+	const transparent = await added("transparent");
+	assert.notEqual(await added("default"), transparent);
+	assert.equal(await added("transparent"), transparent);
+});
+
+test("failed theme switch restores user file without replacing the project preference", async () => {
+	const { configs } = await import("../extensions/session/config.ts");
+	const manager = {};
+	const values = { terminalTheme: false };
+	configs().managers.set(manager, { values, trusted: true, projectKeys: new Set(["terminalTheme"]) });
+	const before = settings();
+	const failing = { ...ctx, sessionManager: manager, ui: {
+		...ui, theme: { name: "dark" }, setTheme: () => ({ success: false, error: "unavailable" }),
+	} };
+	await commands.get("cc-theme").handler("terminal on", failing);
+	assert.match(notes.at(-1)!.message, /Could not switch/);
+	assert.deepEqual(settings(), before);
+	assert.deepEqual(values, { terminalTheme: false });
+});
+
+test("an off-tree child inherits its parent render scope", async () => {
+	const { configs } = await import("../extensions/session/config.ts");
+	const parent = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+	const child = new Container();
+	const release = await startToolSession(handlers, parent);
+	const config = configs().views.get(parent);
+	assert.ok(config);
+	let seen;
+	child.addChild({ render() { seen = configs().scope.getStore()?.config; return ["child"]; }, invalidate() {} });
+	parent.addChild({ render: width => child.render(width), invalidate() {} });
+	parent.render(100);
+	assert.equal(seen, config);
+	assert.equal(configs().scope.getStore(), undefined);
+	await release();
+});
+
+test("a detached group renders from its tool UI but only mounted groups receive commands", async () => {
+	const { configs } = await import("../extensions/session/config.ts");
+	const manager = {};
+	const view = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+	const release = await startToolSession(handlers, view, manager);
+	configs().views.get(view)!.values.toolBackground = "outlines";
+	const chat = new Container();
+	for (const id of ["a", "b"]) {
+		const row = new ToolExecutionComponent("read", id, { path: id }, {}, rowRenderers("read"), view as any, agentDir);
+		row.setArgsComplete();
+		row.updateResult({ content: [{ type: "text", text: id }] }, false);
+		chat.addChild(row);
+	}
+	assert.equal(chat.children.length, 1);
+	const group = chat.children[0] as any;
+	group.render(100);
+	assert.equal(group.cache.mode, "outlines");
+	await commands.get("cc-tools").handler("group off", { ...ctx, sessionManager: manager });
+	assert.equal(chat.children.length, 1);
+	view.addChild(chat);
+	await commands.get("cc-tools").handler("group off", { ...ctx, sessionManager: manager });
+	assert.equal(chat.children.length, 2);
+	await release();
+});
+
 function connectorColors(themeName: string): Array<{ r: number; g: number; b: number }> {
 	themes.setTheme(themeName, false);
 	const chat = new Container();
 	for (const [name, args, text] of [["grep", { pattern: "foo" }, "a.ts:1: foo"], ["read", { path: "b.ts" }, "line1"]] as const) {
-		const row = new ToolExecutionComponent(name, `${name}-${Math.random()}`, args, { showImages: false }, rendererFor(name), { requestRender() {} } as any, agentDir) as any;
+		const row = new ToolExecutionComponent(name, `${name}-${Math.random()}`, args, { showImages: false }, rowRenderers(name), { requestRender() {} } as any, agentDir) as any;
 		row.setArgsComplete();
 		row.updateResult({ content: [{ type: "text", text }], isError: false }, false);
 		chat.addChild(row);
@@ -142,40 +252,39 @@ function connectorColors(themeName: string): Array<{ r: number; g: number; b: nu
 	return [...out.matchAll(/\x1b\[38;2;(\d+);(\d+);(\d+)m[├└]/g)].map((m) => ({ r: +m[1], g: +m[2], b: +m[3] }));
 }
 
-test("branch connectors are a faint mark on dark and light themes", () => {
-	const dark = connectorColors("dark");
-	assert.ok(dark.length > 0, "connectors rendered");
-	for (const c of dark) assert.deepEqual(c, { r: 72, g: 72, b: 72 });
-
-	const light = connectorColors("light");
-	assert.ok(light.length > 0, "connectors rendered");
-	for (const c of light) {
-		const ratio = contrastRatio(c, { r: 255, g: 255, b: 255 });
-		assert.ok(Math.abs(ratio - 2) < 0.05, `2:1 on white, got ${ratio.toFixed(2)}`);
+test("branch connectors follow the host's terminal colors", () => {
+	for (const name of ["dark", "light"]) {
+		const colors = connectorColors(name);
+		const defaults = terminalDefaultColors(themes.theme);
+		assert.ok(defaults && colors.length > 0);
+		for (const c of colors) {
+			const ratio = contrastRatio(c, defaults.background);
+			assert.ok(Math.abs(ratio - 2) < 0.05, `${name}: expected 2:1, got ${ratio}`);
+		}
 	}
 });
 
 test("a running bash command does not repeat its script under the row by default", async () => {
-	for (const handler of handlers.get("agent_start") ?? []) await handler({}, { ui: {}, hasUI: false });
+	const stop = await startToolSession(handlers, ui);
 	try {
 		themes.setTheme("dark", false);
 		const command = "for f in *.py; do\n  echo $f\ndone";
-		const row = new ToolExecutionComponent("bash", "bash-default", { command }, { showImages: false }, rendererFor("bash"), { requestRender() {} } as any, agentDir) as any;
+		const row = new ToolExecutionComponent("bash", "bash-default", { command }, { showImages: false }, rowRenderers("bash"), ui as any, agentDir) as any;
 		row.setArgsComplete();
 		row.markExecutionStarted();
 		const lines = row.render(100).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "")).filter((line: string) => line.trim());
 		assert.equal(lines.length, 1, `only the header: ${JSON.stringify(lines)}`);
 		assert.match(lines[0], /Bash for f in \*\.py; do/);
 	} finally {
-		for (const handler of handlers.get("agent_end") ?? []) await handler({}, { ui: {}, hasUI: false });
+		await stop();
 	}
 });
 
 test("a running command shows no output lines under its row by default", async () => {
-	for (const handler of handlers.get("agent_start") ?? []) await handler({}, { ui: {}, hasUI: false });
+	const stop = await startToolSession(handlers, ui);
 	try {
 		themes.setTheme("dark", false);
-		const row = new ToolExecutionComponent("bash", "bash-live", { command: "make" }, { showImages: false }, rendererFor("bash"), { requestRender() {} } as any, agentDir) as any;
+		const row = new ToolExecutionComponent("bash", "bash-live", { command: "make" }, { showImages: false }, rowRenderers("bash"), ui as any, agentDir) as any;
 		row.setArgsComplete();
 		row.markExecutionStarted();
 		row.updateResult({ content: [{ type: "text", text: "compiling a.c\ncompiling b.c\nlinking" }], isError: false }, true);
@@ -184,6 +293,6 @@ test("a running command shows no output lines under its row by default", async (
 		assert.match(lines[0], /Bash make/);
 		assert.ok(!lines.some((line: string) => line.includes("linking")));
 	} finally {
-		for (const handler of handlers.get("agent_end") ?? []) await handler({}, { ui: {}, hasUI: false });
+		await stop();
 	}
 });

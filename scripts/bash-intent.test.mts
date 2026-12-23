@@ -1,7 +1,6 @@
-import { toolRegistry } from "./tool-registry.mjs";
+import { hostApi, mergedTool, rowRenderers, startToolSession } from "./host-api.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,12 +18,14 @@ process.chdir(cwd);
 // bashIntent is opt-in; these tests turn it on.
 writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ bashIntent: true }));
 
-const { tools, registration, rendererFor } = toolRegistry({ modern: true });
+const handlers = new Map<string, any[]>();
+const tools = new Map<string, any>();
 const fakePi = {
-	...registration,
+	...hostApi,
+	registerTool: (tool: any) => tools.set(tool.name, tool),
 	registerCommand() {},
 	registerShortcut() {},
-	on() {},
+	on(name: string, callback: any) { handlers.set(name, [...(handlers.get(name) ?? []), callback]); },
 	getThinkingLevel: () => "off",
 	getAllTools: () => [...tools.values()],
 };
@@ -33,8 +34,9 @@ const { ToolExecutionComponent } = await import("@earendil-works/pi-coding-agent
 const { Container } = await import("@earendil-works/pi-tui");
 const themes = await import("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
 themes.initTheme("dark", false);
-const ui = { requestRender() {} } as any;
-const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "").replace(/[\uE000\uE001]/g, "");
+const ui = { terminal: {}, requestRender() {} } as any;
+test.after(await startToolSession(handlers, ui));
+const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "");
 
 test.after(() => {
 	process.chdir(previousCwd);
@@ -45,7 +47,7 @@ test.after(() => {
 });
 
 test("bash accepts optional user-facing intent without changing command execution", async () => {
-	const bash = tools.get("bash");
+	const bash = mergedTool("bash");
 	assert.ok(bash.parameters.properties.displaySummary, "bash exposes displaySummary");
 	assert.ok(!bash.parameters.required?.includes("displaySummary"), "displaySummary remains optional");
 	assert.match((bash.promptGuidelines ?? []).join("\n"), /displaySummary/);
@@ -63,7 +65,7 @@ test("a labelled bash row shows the label in place of the command; expanding sho
 		"bash-intent-row",
 		{ command: "npm test", displaySummary: "Check the test suite" },
 		{ showImages: false },
-		rendererFor("bash"),
+		rowRenderers("bash"),
 		ui,
 		cwd,
 	) as any;
@@ -90,7 +92,7 @@ test("bash rows preserve visible words while removing terminal controls and norm
 			displaySummary: "Run\n\ttests \x1b]8;;https://example.test\x1b\\first\x1b]8;;\x1b\\ \x9b31mred \x1b(Bcharset \x00 value",
 		},
 		{ showImages: false },
-		rendererFor("bash"),
+		rowRenderers("bash"),
 		ui,
 		cwd,
 	) as any;
@@ -103,29 +105,8 @@ test("bash rows preserve visible words while removing terminal controls and norm
 
 test("by default bash gains displaySummary and guidance; an explicit off keeps the stock schema", () => {
 	const runWith = (settings: object) => {
-		const agentDir = mkdtempSync(join(tmpdir(), "bash-intent-default-"));
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings));
-		try {
-			const output = execFileSync(process.execPath, [
-				"--experimental-strip-types",
-				"--input-type=module",
-				"-e",
-				`import { register } from "node:module";
-register(${JSON.stringify(new URL("./ts-resolve-loader.mjs", import.meta.url).href)}, import.meta.url);
-const tools = new Map();
-const pi = { registerTool: (tool) => tools.set(tool.name, tool), registerCommand() {}, registerShortcut() {}, on() {}, getThinkingLevel: () => "off", getAllTools: () => [...tools.values()] };
-(await import(${JSON.stringify(new URL("../extensions/index.ts", import.meta.url).href)})).default(pi);
-const bash = tools.get("bash");
-console.log(JSON.stringify({ hasDisplaySummary: !!bash.parameters.properties.displaySummary, promptGuidelines: bash.promptGuidelines }));`,
-			], {
-				cwd: previousCwd,
-				env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
-				encoding: "utf8",
-			});
-			return JSON.parse(output.trim().split("\n").at(-1) ?? "{}");
-		} finally {
-			rmSync(agentDir, { recursive: true, force: true });
-		}
+		const { parameters, promptGuidelines } = mergedTool("bash", { settings });
+		return { hasDisplaySummary: "displaySummary" in parameters.properties, promptGuidelines };
 	};
 	// Default (unset): labels on, model mode.
 	const on = runWith({});
@@ -144,7 +125,7 @@ test("Bash file-edit rows append intent without replacing their file target", ()
 		"bash-intent-file-edit",
 		{ command: "sed -i.bak 's/old/new/' stats.py", displaySummary: "Update the statistic" },
 		{ showImages: false },
-		rendererFor("bash"),
+		rowRenderers("bash"),
 		ui,
 		cwd,
 	) as any;
@@ -160,7 +141,7 @@ test("group summaries stay unchanged while expanded Bash rows show intent", () =
 		"bash-intent-group-read",
 		{ path: "package.json" },
 		{ showImages: false },
-		rendererFor("read"),
+		rowRenderers("read"),
 		ui,
 		cwd,
 	) as any;
@@ -170,7 +151,7 @@ test("group summaries stay unchanged while expanded Bash rows show intent", () =
 		"bash-intent-grouped",
 		{ command: "npm test", displaySummary: "Check the test suite" },
 		{ showImages: false },
-		rendererFor("bash"),
+		rowRenderers("bash"),
 		ui,
 		cwd,
 	) as any;

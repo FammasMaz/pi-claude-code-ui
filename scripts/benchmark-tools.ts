@@ -1,18 +1,16 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 
 import {
 	AssistantMessageComponent,
 	ToolExecutionComponent,
-	createBashTool,
-	createEditTool,
-	createFindTool,
-	createGrepTool,
-	createLsTool,
-	createReadTool,
-	createWriteTool,
+	DefaultResourceLoader,
+	SessionManager,
+	SettingsManager,
+	createAgentSession,
 } from "@earendil-works/pi-coding-agent";
 import { Container } from "@earendil-works/pi-tui";
 import { initTheme } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
@@ -96,8 +94,14 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function temporaryDirectory(prefix: string): string {
+	const path = mkdtempSync(join(tmpdir(), prefix));
+	process.on("exit", () => rmSync(path, { recursive: true, force: true }));
+	return path;
+}
+
 function buildWorkspace(): string {
-	const root = mkdtempSync(join(tmpdir(), "pi-cc-tools-bench-"));
+	const root = temporaryDirectory("pi-cc-tools-bench-");
 	mkdirSync(join(root, "src"), { recursive: true });
 	mkdirSync(join(root, "docs"), { recursive: true });
 	mkdirSync(join(root, "tests"), { recursive: true });
@@ -146,59 +150,20 @@ function makeDocFile(index: number): string {
 	].join("\n") + "\n";
 }
 
-class FakePi {
-	tools = new Map<string, ToolDefinition>();
-	events = new Map<string, Array<(...args: any[]) => any>>();
-	commands = new Map<string, any>();
-
-	registerTool(definition: ToolDefinition): void {
-		this.tools.set(definition.name, definition);
-	}
-
-	registerCommand(name: string, command: any): void {
-		this.commands.set(name, command);
-	}
-
-	registerShortcut(_key: string, _shortcut: any): void {
-		// Benchmark harness only needs extension registration side effects.
-	}
-
-	on(name: string, handler: (...args: any[]) => any): void {
-		const handlers = this.events.get(name) ?? [];
-		handlers.push(handler);
-		this.events.set(name, handlers);
-	}
-
-	getThinkingLevel(): string {
-		return "off";
-	}
-
-	getAllTools(): ToolDefinition[] {
-		return [...this.tools.values()];
-	}
-}
-
 async function loadToolDefinitions(cwd: string, benchMode: Mode): Promise<Map<string, ToolDefinition>> {
-	if (benchMode === "baseline") {
-		return new Map<string, ToolDefinition>([
-			["read", createReadTool(cwd)],
-			["bash", createBashTool(cwd)],
-			["grep", createGrepTool(cwd)],
-			["find", createFindTool(cwd)],
-			["ls", createLsTool(cwd)],
-			["write", createWriteTool(cwd)],
-			["edit", createEditTool(cwd)],
-		]);
-	}
-
-	const pi = new FakePi();
-	if (benchMode === "full") {
-		const spinner = await import("../extensions/spinner.ts");
-		spinner.default(pi as any);
-	}
-	const extension = await import("../extensions/index.ts");
-	extension.default(pi as any);
-	return pi.tools;
+	const extensions = benchMode === "baseline" ? [] : benchMode === "full" ? ["spinner", "index"] : ["index"];
+	const settingsManager = SettingsManager.inMemory({ defaultTools: ["+grep", "+find", "+ls"] });
+	const agentDir = temporaryDirectory("pi-cc-tools-bench-agent-");
+	const resourceLoader = new DefaultResourceLoader({
+		cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
+		additionalExtensionPaths: extensions.map((name) => fileURLToPath(new URL(`../extensions/${name}.ts`, import.meta.url))),
+	});
+	await resourceLoader.reload();
+	const { session } = await createAgentSession({ cwd, agentDir, resourceLoader, settingsManager, sessionManager: SessionManager.inMemory(cwd) });
+	return new Map(["read", "bash", "grep", "find", "ls", "write", "edit"].map((name) => {
+		const definition = session.getToolDefinition(name) as ToolDefinition;
+		return [name, { ...definition, ...session.extensionRunner.resolveToolRenderers(name, () => definition as any) } as ToolDefinition];
+	}));
 }
 
 function sampleParagraph(seed: number): string {
@@ -301,7 +266,7 @@ function makeToolScenario(cwd: string, index: number): ToolScenario {
 				args: { path: filePath, content: makeTsFile((index + 1) % 24) },
 				result: {
 					content: [{ type: "text", text: `Successfully wrote ${900 + index} bytes to ${filePath}` }],
-					details: { _type: "diff", summary: `+${diff.added} -${diff.removed}`, diff, language: "typescript" },
+					details: { _type: "diff", diff, language: "typescript" },
 				},
 			};
 		default:

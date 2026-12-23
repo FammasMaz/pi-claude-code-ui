@@ -1,5 +1,5 @@
 // Minimal resolve hook: lets node --test with --experimental-strip-types import
-// extensions/index.ts, whose extensionless relative imports ("./bash-command")
+// extensions/index.ts, whose extensionless relative imports ("./shared/tool-names")
 // are module-agnostic and resolved here to the sibling .ts files.
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";

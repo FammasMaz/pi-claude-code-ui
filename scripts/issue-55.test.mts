@@ -1,6 +1,6 @@
-import { toolRegistry } from "./tool-registry.mjs";
+import { settled } from "./settled.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,53 +14,63 @@ process.env.COLORTERM = "truecolor";
 const agentDir = mkdtempSync(join(tmpdir(), "issue-55-"));
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = agentDir;
+const previousFoo = process.env.FOO;
+delete process.env.FOO;
 const settings = (extra = {}) => writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ terminalTheme: false, ...extra }));
 settings({ shellCommandPrefix: "export FOO=user" });
 const cwd = mkdtempSync(join(tmpdir(), "issue-55-cwd-"));
 const previousCwd = process.cwd();
 process.chdir(cwd);
 
-const { ToolExecutionComponent } = await import("@earendil-works/pi-coding-agent");
+const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, ToolExecutionComponent } = await import("@earendil-works/pi-coding-agent");
 const { Container } = await import("@earendil-works/pi-tui");
 const { initTheme } = await import("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
 initTheme("dark", false);
 
 const install = (await import("../extensions/index.ts")).default;
-function load(extra = {}) {
-	const registry = toolRegistry({ modern: true });
-	install({
-		...registry.registration, registerCommand() {}, registerShortcut() {}, on() {},
-		getThinkingLevel: () => "off", getAllTools: () => [...registry.tools.values()], ...extra,
-	} as any);
-	return registry;
+const disposals: Array<() => unknown> = [];
+/** Pi runs the tools and reads the settings, so each load is a session of its own, with the extension or without. */
+async function load({ piSettings = undefined as any, trusted = false, extension = true } = {}) {
+	const settingsManager = piSettings ? SettingsManager.inMemory(piSettings) : SettingsManager.create(cwd, agentDir, { projectTrusted: trusted });
+	const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noThemes: true,
+		noContextFiles: true, noPromptTemplates: true, extensionFactories: extension ? [install] : [] });
+	await resourceLoader.reload();
+	assert.deepEqual(resourceLoader.getExtensions().errors, []);
+	const { session } = await createAgentSession({ cwd, agentDir, resourceLoader, settingsManager, sessionManager: SessionManager.inMemory(cwd) });
+	disposals.push(() => session.dispose());
+	const ui = Object.assign(new Container(), { terminal: {}, requestRender() {} }) as any;
+	await session.bindExtensions({ mode: "tui", onError: ({ error }: any) => { throw new Error(error); }, uiContext: {
+		notify() {}, setWidget() {}, getEditorComponent: () => () => ({ render: () => [] }), setEditorComponent: (factory: any) => factory(ui, {}, {}),
+	} as any });
+	const runner = session.extensionRunner;
+	assert.equal(!!runner.resolveToolRenderers("bash", () => undefined)?.renderCall, extension);
+	session.agent.state.messages = [{ role: "assistant", content: [{ type: "toolCall", id: "parent", name: "codemode", arguments: {} }], timestamp: 1 }] as any;
+	return {
+		ui, rendererFor: (name: string) => runner.resolveToolRenderers(name, () => session.getToolDefinition(name)),
+		execute: (name: string, args: object) => (runner as any).createToolContext("parent", undefined).executeTool(name, args),
+	};
 }
-const { tools, rendererFor } = load();
+const main = await load();
 
-test.after(() => {
+test.after(async () => {
+	for (const dispose of disposals) await dispose();
 	process.chdir(previousCwd);
 	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	if (previousFoo !== undefined) process.env.FOO = previousFoo;
 	for (const dir of [agentDir, cwd]) rmSync(dir, { recursive: true, force: true });
 });
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\]8686;[a-z]\x07/g, "").replace(/[\uE000\uE001]/g, "");
 let ids = 0;
-function row(name: string, args: any, text?: string, options: any = {}) {
-	const component: any = new ToolExecutionComponent(name, `call-${ids++}`, args, undefined, rendererFor(name), { requestRender() {} } as any, cwd);
+function row(name: string, args: any, text?: string, options: any = {}, { rendererFor, ui } = main) {
+	const component: any = new ToolExecutionComponent(name, `call-${ids++}`, args, undefined, rendererFor(name), ui, cwd);
 	component.setArgsComplete();
 	if (text !== undefined) component.updateResult({ content: [{ type: "text", text }], isError: false, details: options.details }, options.partial ?? false);
 	if (options.expanded) component.setExpanded(true);
 	return component;
 }
-async function settle(component: any): Promise<string> {
-	let text = "";
-	for (let i = 0; i < 200; i++) {
-		text = component.render(100).join("\n");
-		if (i > 3 && !text.includes("rendering")) break;
-		await new Promise((done) => setTimeout(done, 5));
-	}
-	return text;
-}
+const settle = async (component: any): Promise<string> => (await settled(component, 100)).join("\n");
 
 const odd = [123, 0, true, ["a"], { a: 1 }, null];
 for (const [name, key] of [["read", "path"], ["ls", "path"], ["grep", "pattern"], ["grep", "path"], ["find", "pattern"], ["find", "path"], ["bash", "command"], ["edit", "path"], ["write", "path"], ["write", "content"], ["codemode", "code"], ["apply_patch", "patchText"], ["mcp__docs__search", "query"], ["subagent", "agent"], ["todo", "action"]]) {
@@ -76,13 +86,17 @@ for (const [name, key] of [["read", "path"], ["ls", "path"], ["grep", "pattern"]
 test("a number searched for is shown in the group", () => {
 	const chat = new Container();
 	for (let i = 0; i < 2; i++) chat.addChild(row("grep", { pattern: 123 }, "a.txt:1: 123"));
+	assert.equal(chat.children.length, 1);
 	for (const child of chat.children as any[]) child.setExpanded?.(true);
 	assert.match(plain(chat.render(80).join("\n")), /"123"/);
 });
 
 const evil = "start \x1b]52;c;ZXZpbA==\x07mid\x1b[2J\x1b[H\x1bc\x9b2J\x1bPq\x1b\\ \x1b]0;title\x1b\\end \x1b[31mred\x1b[0m\r";
+/** A diff shows control characters as symbols: one that left them out would not show an edit that adds them. */
+const symbols = "␛]52;c;ZXZpbA==␇";
+const isDiff = (name: string) => ["write", "edit", "apply_patch"].includes(name);
 /** What is left once the sequences these rows are meant to contain are taken out. */
-const unsafe = (text: string) => text
+const unsafe = (text: string, diff: boolean) => (diff ? text.replaceAll(symbols, "") : text)
 	.replace(/\x1b\[[0-9;:]*m|\x1b\]8686;[a-z]\x07|\x1b\]133;[A-Z][^\x07]*\x07|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
 	.match(/[\x00-\x09\x0b-\x1f\x7f-\x9f]|52;c;/g);
 for (const [name, args, details] of [
@@ -97,10 +111,14 @@ for (const [name, args, details] of [
 	test(`${name} rows send no control sequence from ${JSON.stringify(args).slice(0, 40)} to the terminal`, async () => {
 		const result = { details };
 		for (const expanded of [false, true]) {
-			assert.equal(unsafe(await settle(row(name, args, evil, { ...result, expanded }))), null);
+			const alone = await settle(row(name, args, evil, { ...result, expanded }));
+			assert.equal(unsafe(alone, isDiff(name)), null);
+			assert.equal(alone.includes(symbols), isDiff(name));
+			// Not in the title above it.
+			assert.ok(!alone.split("\n").find((line) => plain(line).trim())!.includes(symbols));
 			const chat = new Container();
 			for (let i = 0; i < 2; i++) chat.addChild(row(name, args, evil, { ...result, expanded }));
-			assert.equal(unsafe(await settle(chat)), null);
+			assert.equal(unsafe(await settle(chat), isDiff(name)), null);
 		}
 	});
 }
@@ -113,24 +131,34 @@ test("cleaning keeps text and colors, and leaves the stored result alone", async
 	assert.equal(component.result.content[0].text, evil);
 });
 
-const run = async (registry: any, command = 'echo "[$FOO]"') => {
-	const result = await registry.tools.get("bash").execute("b", { command }, undefined, undefined, { cwd });
+const run = async (session: Awaited<ReturnType<typeof load>>, command = 'echo "[$FOO]"') => {
+	const { result, isError } = await session.execute("bash", { command });
+	assert.ok(!isError);
 	return result.content[0].text.trim();
 };
 test("bash uses shellCommandPrefix and shellPath from pi's settings", async () => {
-	assert.equal(await run(load({ getSettings: () => ({ shellCommandPrefix: "export FOO=pi" }) })), "[pi]");
 	const shellPath = join(cwd, "shell.sh");
 	writeFileSync(shellPath, "#!/bin/sh\necho custom-shell\n", { mode: 0o755 });
-	assert.equal(await run(load({ getSettings: () => ({ shellPath }) })), "custom-shell");
-	assert.equal(await run(load({ getSettings: () => ({}) })), "[]");
-	assert.equal(await run(load({ getSettings: () => ({ shellPath: 5 }) })), "[]");
+	const shown = [];
+	for (const extension of [false, true]) {
+		assert.equal(await run(await load({ extension, piSettings: { shellCommandPrefix: "export FOO=pi" } })), "[pi]");
+		assert.equal(await run(await load({ extension, piSettings: { shellPath } })), "custom-shell");
+		assert.equal(await run(await load({ extension, piSettings: {} })), "[]");
+		// Not text: up to 1.11.0 pi itself does not start with it, and the extension changes nothing about that.
+		shown.push(await load({ extension, piSettings: { shellPath: 5 } }).then(run, (error) => `${error.name}: ${error.message}`));
+	}
+	assert.equal(shown[0], shown[1]);
+	assert.match(shown[0], /^(TypeError: .*|\[\])$/);
 });
-test("without pi's settings API only the user's own file picks the prefix", async () => {
+test("only the user's own file picks the prefix, unless the project is trusted", async () => {
 	const { mkdirSync } = await import("node:fs");
 	mkdirSync(join(cwd, ".pi"), { recursive: true });
 	writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ shellCommandPrefix: "export FOO=project" }));
 	try {
-		assert.equal(await run({ tools }), "[user]");
+		for (const extension of [false, true]) {
+			assert.equal(await run(await load({ extension })), "[user]");
+			assert.equal(await run(await load({ extension, trusted: true })), "[project]");
+		}
 	} finally {
 		rmSync(join(cwd, ".pi"), { recursive: true, force: true });
 	}
@@ -139,8 +167,11 @@ test("without pi's settings API only the user's own file picks the prefix", asyn
 const write = async (before: string, after: string) => {
 	writeFileSync(join(cwd, "big.txt"), before);
 	const started = performance.now();
-	const result = await tools.get("write").execute("w", { path: "big.txt", content: after }, undefined, undefined, { cwd });
-	return { ms: performance.now() - started, diff: result.details.diff };
+	const { result, isError } = await main.execute("write", { path: "big.txt", content: after });
+	const ms = performance.now() - started;
+	assert.ok(!isError);
+	assert.equal(readFileSync(join(cwd, "big.txt"), "utf8"), after);
+	return { ms, diff: result.details.diff };
 };
 const numbered = (count: number, line: (i: number) => string) => Array.from({ length: count }, (_, i) => line(i)).join("\n") + "\n";
 test("replacing a 20,000 line file does not hold up pi", async () => {
@@ -181,33 +212,30 @@ test("a running Codemode row keeps its height between two calls", () => {
 	assert.deepEqual([height([{ ...done, status: "running" }]), height([done]), height([done, { ...done, status: "running" }])], [2, 2, 2]);
 });
 
-test("readOutputMode and searchOutputMode do what mcpOutputMode does", (t) => {
-	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+test("readOutputMode and searchOutputMode do what mcpOutputMode does", async () => {
+	let session = main;
 	const shown = (name: string, args: any, expanded: boolean, isError = false) => {
-		const component = row(name, args, undefined, { expanded });
+		const component = row(name, args, undefined, { expanded }, session);
 		component.updateResult({ content: [{ type: "text", text: "one\ntwo" }], isError }, false);
 		return plain(component.render(100).join("\n")).split("\n").filter((line) => line.trim()).length;
 	};
 	const cases = [["read", { path: "a" }, "readOutputMode", "summary"], ["grep", { pattern: "a" }, "searchOutputMode", "count"],
 		["find", { pattern: "a" }, "searchOutputMode", "count"], ["ls", { path: "a" }, "searchOutputMode", "count"]] as const;
-	const heights = (extra: object) => {
+	const heights = async (extra: object) => {
 		settings(extra);
-		t.mock.timers.tick(5_100); // the settings cache
+		session = await load();
 		return cases.map(([name, args]) => [shown(name, args, false), shown(name, args, true)]);
 	};
-	assert.deepEqual(heights({}), Array(4).fill([2, 4]), "default: one line closed, the output opened");
-	assert.deepEqual(heights({ readOutputMode: "summary", searchOutputMode: "count" }), Array(4).fill([2, 2]));
-	assert.deepEqual(heights({ readOutputMode: "hidden", searchOutputMode: "hidden" }), Array(4).fill([1, 1]));
+	assert.deepEqual(await heights({}), Array(4).fill([2, 4]), "default: one line closed, the output opened");
+	assert.deepEqual(await heights({ readOutputMode: "summary", searchOutputMode: "count" }), Array(4).fill([2, 2]));
+	assert.deepEqual(await heights({ readOutputMode: "hidden", searchOutputMode: "hidden" }), Array(4).fill([1, 1]));
 	assert.ok(shown("read", { path: "a" }, false, true) > 1, "an error always shows");
 });
 
-test("diffTheme takes a Shiki theme; one Shiki lacks keeps the default colors", async (t) => {
-	t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 60_000 });
+test("diffTheme takes a Shiki theme; one Shiki lacks keeps the default colors", async () => {
 	const colors = async (extra: object) => {
 		settings(extra);
-		t.mock.timers.tick(5_100);
-		load();
-		const component = row("write", { path: "a.ts", content: "const a = 'b';\n" }, "ok", { details: { _type: "new", lines: 1, filePath: "a.ts" } });
+		const component = row("write", { path: "a.ts", content: "const a = 'b';\n" }, "ok", { details: { _type: "new", lines: 1, filePath: "a.ts" } }, await load());
 		return new Set((await settle(component)).match(/\x1b\[38;2;\d+;\d+;\d+m(?=const)/g));
 	};
 	assert.deepEqual(await colors({ diffTheme: "dracula" }), new Set(["\x1b[38;2;255;121;198m"]));
