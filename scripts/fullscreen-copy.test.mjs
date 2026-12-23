@@ -1,14 +1,19 @@
 // Fullscreen copy leaves decoration out: drives Pi's real TuiAltScreen render, mouse
 // selection and copy-on-select path over transcript rows rendered by the extension.
 import assert from "node:assert/strict";
-import { root, tui as tuiRoot, extensionPath } from "./modern/host.mjs";
-const { initTheme } = await import(`${root}/dist/modes/interactive/theme/theme.js`);
-initTheme("dark", false);
+import { root, tuiRoot } from "./pi-paths.mjs";
+import { rowRenderers } from "./host-api.mjs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const extensionPath = resolve(fileURLToPath(new URL("../extensions/index.ts", import.meta.url)));
+const themes = await import(`${root}/dist/modes/interactive/theme/theme.js`);
+themes.initTheme("dark", false);
 const PiTui = await import(`${tuiRoot}/dist/index.js`);
 const { Container, ProcessTerminal, TuiAltScreen, sliceByColumn, stripTerminalSequences } = PiTui;
 const { AssistantMessageComponent, ToolExecutionComponent, UserMessageComponent } = await import(`${root}/dist/modes/interactive/components/index.js`);
 if (typeof TuiAltScreen?.prototype?.getActiveSelectionText !== "function") {
-	throw new Error("fullscreen copy test needs a Pi TUI with TuiAltScreen selection");
+	throw new Error("fullscreen copy test needs a Pi TUI with TuiAltScreen selection; set PI_AGENT_ROOT to a current Pi install");
 }
 const loader = await import(`${root}/dist/core/extensions/loader.js`);
 const { extensions, errors } = await loader.loadExtensions([extensionPath], process.cwd());
@@ -44,6 +49,16 @@ tui.flash = () => {};
 // Frames are drawn explicitly below, inside the stdout capture.
 tui.requestRender = () => {};
 
+const { createInteractiveTuiReference } = await import(`${root}/dist/modes/interactive/tui-renderer.js`);
+const ctx = {
+	mode: "tui", hasUI: true, sessionManager: {}, isProjectTrusted: () => false, ui: {
+		theme: themes.theme, notify() {},
+		getEditorComponent: () => () => ({ render: () => [] }),
+		setEditorComponent: factory => factory(createInteractiveTuiReference(() => tui), {}, {}),
+	},
+};
+for (const start of extensions[0].handlers.get("session_start")) await start({ reason: "startup" }, ctx);
+
 const markdown = [
 	"Here is a paragraph of text.",
 	"",
@@ -73,8 +88,7 @@ const thinking = new AssistantMessageComponent({
 	stopReason: "stop",
 }, false);
 thinking.updateContent(thinking.lastMessage, false);
-const bash = extensions[0].tools.get("bash");
-const tool = new ToolExecutionComponent("bash", "copy-bash", { command: "ls" }, undefined, bash?.definition ?? bash, { requestRender() {} }, process.cwd());
+const tool = new ToolExecutionComponent("bash", "copy-bash", { command: "ls" }, undefined, rowRenderers("bash", undefined, extensions[0].toolRenderers[0]), { requestRender() {} }, process.cwd());
 tool.updateResult({ content: [{ type: "text", text: "file1\nfile2" }], isError: false }, false);
 tool.setExpanded(true);
 const chat = new Container();
@@ -203,9 +217,10 @@ check("rows without markers copy exactly as Pi builds them", () => {
 		expected.push(stripTerminalSequences(sliceByColumn(tui.previousScreen[row], 0, COLUMNS, true)).trimEnd());
 	}
 	assert.equal(result.copied, expected.join("\n"));
-	assert.match(result.copied, /● Bash ls/);
+	assert.match(result.copied, /● Bash command\n +├ ls/);
 });
 
+for (const stop of extensions[0].handlers.get("session_shutdown")) await stop({ reason: "quit" }, ctx);
 if (failures.length > 0) {
 	console.error(`\n${failures.length} failure(s):\n${failures.join("\n")}`);
 	process.exit(1);
