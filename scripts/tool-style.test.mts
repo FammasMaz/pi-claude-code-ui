@@ -1,9 +1,11 @@
-import { toolRegistry } from "./tool-registry.mjs";
+import { hostApi, mergedTool, rowRenderers, startToolSession } from "./host-api.mjs";
+import { settled } from "./settled.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 
 import "./ts-resolve-loader.mjs";
@@ -23,14 +25,17 @@ const previousCwd = process.cwd();
 process.chdir(cwd);
 
 const { ToolExecutionComponent, UserMessageComponent, CustomMessageComponent } = await import("@earendil-works/pi-coding-agent");
-const { Container } = await import("@earendil-works/pi-tui");
+const { Container, Text, getCapabilities, setCapabilityOverrides } = await import("@earendil-works/pi-tui");
 const themes = await import("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
 themes.initTheme("dark", false);
+const ansi = await import("../extensions/presentation/ansi.ts");
+const { stripCopyMarks } = ansi;
 
-const { tools, registration, rendererFor } = toolRegistry({ modern: true });
+const tools = new Map<string, any>();
 const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
 const fakePi = {
-	...registration,
+	...hostApi,
+	registerTool: (tool: any) => tools.set(tool.name, tool),
 	registerCommand() {},
 	registerShortcut() {},
 	on: (event: string, handler: any) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
@@ -47,23 +52,14 @@ test.after(() => {
 	rmSync(cwd, { recursive: true, force: true });
 });
 
-const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "").replace(/[\uE000\uE001]/g, "");
+const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "");
 const visible = (lines: string[]) => lines.map((line) => plain(line).trimEnd()).filter((line) => line.trim());
-const ui = { requestRender() {} } as any;
+const ui = { terminal: {}, requestRender() {} } as any;
+test.after(await startToolSession(handlers, ui));
 
-async function settle(component: any, width = 100): Promise<string[]> {
-	for (let previous = "", same = 0, i = 0; i < 400; i++) {
-		const lines = component.render(width);
-		const current = lines.join("\n");
-		same = current === previous && !current.includes("rendering") ? same + 1 : 0;
-		if (same >= 3) return visible(lines);
-		previous = current;
-		await new Promise((done) => setTimeout(done, 10));
-	}
-	throw new Error("row never settled");
-}
+const settle = async (component: any, width = 100): Promise<string[]> => visible(await settled(component, width));
 
-function finishedRow(name: string, args: any, text = "ok", details?: unknown, definition = rendererFor(name)) {
+function finishedRow(name: string, args: any, text = "ok", details?: unknown, definition = rowRenderers(name)) {
 	const row = new ToolExecutionComponent(name, `${name}-${Math.random()}`, args, { showImages: false }, definition, ui, cwd) as any;
 	row.setArgsComplete();
 	row.updateResult({ content: [{ type: "text", text }], details, isError: false }, false);
@@ -88,6 +84,158 @@ test("a group of calls reads as one sentence, with the calls behind ctrl+o", () 
 	assert.equal(expanded[child + 1].indexOf("└"), expanded[child].indexOf("Read a.ts"), expanded.join(" / "));
 });
 
+test("calls in a row draw whatever the model sent for a path, a pattern or a command", () => {
+	const calls = [["read", "path"], ["ls", "path"], ["grep", "path"], ["grep", "pattern"], ["find", "pattern"], ["bash", "command"], ["powershell", "command"], ["write", "path"], ["write", "content"], ["edit", "path"], ["read", "offset"], ["read", "limit"], ["mcp", "server"]];
+	for (const [name, key] of calls) for (const value of [123, true, ["a"], { toString: 1 }]) for (const expanded of [false, true]) {
+		// Pi draws a row itself when its renderer throws.
+		const own = rowRenderers(name), args = { path: "a.ts", tool: "t", [key]: value };
+		const state = {}, ctx = { args, state, expanded, cwd, argsComplete: true, invalidate() {} };
+		assert.ok(own.renderCall(args, themes.theme, ctx).render(100).length > 0, `${name} ${key}`);
+		assert.ok(own.renderResult({ content: [] }, { expanded, isPartial: false }, themes.theme, ctx), `${name} ${key}`);
+		const chat = new Container();
+		for (let i = 0; i < 2; i++) chat.addChild(finishedRow(name, { [key]: value }));
+		const [group] = chat.children as any[];
+		group.setExpanded(expanded);
+		assert.ok(visible(group.render(100)).length > 0, `${name} ${key}`);
+	}
+	const chat = new Container();
+	for (let i = 0; i < 2; i++) chat.addChild(finishedRow("grep", { pattern: 123, path: "src" }));
+	assert.match(visible(chat.render(100))[0], /"123" in src/);
+});
+
+test("nothing a model, a file or a program wrote gives orders to the terminal", (t) => {
+	const evil = "a\x1b]52;c;ZXZpbA==\x07b\x1b[2J\x1b[5;5H\x1b]8;;http://evil/\x07c\x1b]8;;\x1b\\\x9b2J\x07\rd\x1b]8686;lhttp://evil/\x07e\x1b]8686;l\x07";
+	const { hyperlinks } = getCapabilities();
+	setCapabilityOverrides({ hyperlinks: true });
+	t.after(() => setCapabilityOverrides({ hyperlinks }));
+	const calls: Array<[string, any]> = [
+		["read", { path: evil }], ["grep", { pattern: evil, path: evil }], ["find", { pattern: evil }], ["ls", { path: evil }], ["bash", { command: evil }],
+		["write", { path: evil, content: evil }], ["edit", { path: evil, edits: [{ oldText: evil, newText: "x" }] }], ["codemode", { code: evil }],
+		["apply_patch", { patchText: `*** Begin Patch\n*** Update File: ${evil}\n@@\n-a\n+${evil}\n*** End Patch` }],
+		["web_search", { query: evil }], ["fetch_content", { url: evil }], ["mcp__a__b", { query: evil }], ["Agent", { description: evil }], ["other", { query: evil }],
+	];
+	for (const [name, args] of calls) for (const isError of [false, true]) for (const count of [1, 2]) for (const expanded of [false, true]) {
+		const chat = new Container();
+		for (let i = 0; i < count; i++) {
+			const row = finishedRow(name, args);
+			row.updateResult({ content: [{ type: "text", text: `${evil}\n\x1b[31mred\x1b[0m\n${evil}` }], isError }, false);
+			chat.addChild(row);
+		}
+		for (const child of chat.children as any[]) child.setExpanded(expanded);
+		// Colors, our own marks, which never get to the terminal, and the zones around a row are what may be left.
+		const drawn = chat.render(100).join("\n");
+		assert.doesNotMatch(drawn, /\x1b\]8;;http:/, `${name}: a link`);
+		const left = stripCopyMarks(drawn).replace(/\x1b\[[0-9;:]*m|\x1b\]133;[ABC]\x07|\x1b\]8;;(?:file:[^\x07\x1b]*)?(?:\x07|\x1b\\)/g, "");
+		if (name === "bash" && expanded && count === 1) assert.doesNotMatch(left.split("└").at(-1)!, /\[2J|52;c/, "what is left of an order is not output");
+		assert.doesNotMatch(left, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/, `${name}, error ${isError}, ${count} calls, expanded ${expanded}`);
+	}
+});
+
+test("the transcript stays as it was from the end of a session until Pi changes it or the next one starts", async () => {
+	const open = async (status?: InstanceType<typeof Text>) => {
+		const chat = new Container(), view: any = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+		view.addChild(chat);
+		const end = await startToolSession(handlers, view, {});
+		for (const path of ["a.ts", "b.ts", "c.ts"]) {
+			const row = finishedRow(path === "c.ts" ? "write" : "read", { path, content: "1" }, "1");
+			row.ui = view;
+			chat.addChild(row);
+		}
+		if (status) chat.addChild(status);
+		const drawn = view.render(100).map(stripCopyMarks);
+		assert.ok(!drawn.join("").includes("\x1b[48;"), "no panel");
+		await end();
+		assert.deepEqual(view.render(100), drawn);
+		assert.deepEqual(view.render(100), drawn, "every time");
+		return { chat, view, drawn };
+	};
+	const isPis = (lines: string[]) => assert.ok(lines.join("").includes("\x1b[48;"), "Pi draws its panels");
+	const wider = await open();
+	isPis(wider.view.render(101));
+	const added = await open();
+	added.chat.addChild(new Text("Memory saved"));
+	const told = added.view.render(100);
+	assert.deepEqual(told.slice(0, added.drawn.length), added.drawn, "a notice comes below");
+	assert.match(plain(told.slice(added.drawn.length).join("\n")), /Memory saved/);
+	added.chat.addChild(new UserMessageComponent("go on"));
+	isPis(added.view.render(100));
+	// Pi writes a status over the one before.
+	const status = new Text("Thinking: high"), reused = await open(status);
+	status.setText("Memory saved");
+	assert.deepEqual(reused.view.render(100).map(plain), reused.drawn.map((line: string) => plain(line).replace("Thinking: high", "Memory saved  ")));
+	const wrapped = await open(), held = (wrapped.chat as any).render;
+	(wrapped.chat as any).render = (width: number) => [...held(width), "outer"];
+	for (let i = 0; i < 2; i++) {
+		const lines = wrapped.view.render(101);
+		isPis(lines);
+		assert.equal(lines.at(-1), "outer", "the wrapper of another extension stays");
+	}
+	const cleared = await open();
+	cleared.chat.clear();
+	assert.deepEqual(cleared.view.render(100), []);
+	const next = await open(), stop = await startToolSession(handlers, next.view, {});
+	(next.chat.children[0] as any).setExpanded(true);
+	assert.ok(next.view.render(100).length > next.drawn.length, "rows open again");
+	await stop();
+});
+
+test("a transcript of prompts stays too, and a row that cannot be drawn does not keep the session", async () => {
+	const chat = new Container(), view: any = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+	view.addChild(chat);
+	const start = () => startToolSession(handlers, view, {});
+	let end = await start();
+	chat.addChild(new UserMessageComponent("hello"));
+	const drawn = view.render(100).map(stripCopyMarks);
+	await end();
+	assert.deepEqual(view.render(100), drawn);
+	end = await start();
+	view.render(100);
+	chat.addChild({ render() { throw new Error("broken"); }, invalidate() {} });
+	await assert.rejects(end(), /broken/);
+	chat.children.pop();
+	assert.ok(!view.render(100).join("").includes("❯"), "the plugin has let go");
+});
+
+test("a file name is a whole link in its own row, and plain where rows are folded or a line would break it", (t) => {
+	const { hyperlinks } = getCapabilities();
+	setCapabilityOverrides({ hyperlinks: true });
+	t.after(() => setCapabilityOverrides({ hyperlinks }));
+	// As written to the terminal, but for colors.
+	const written = (component: any) => component.render(100).map((line: string) => stripCopyMarks(line).replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).filter(Boolean);
+	const read = (path: string) => finishedRow("read", { path }, "1");
+	const link = `\x1b]8;;${pathToFileURL(join(cwd, "a b.ts"))}\x1b\\a b.ts\x1b]8;;\x1b\\`;
+	assert.ok(written(read("a b.ts"))[0].startsWith(` ● Read ${link}`));
+
+	const folded = new Container(), running = new Container();
+	for (const path of ["a b.ts", "a b.ts"]) folded.addChild(read(path));
+	assert.match(written(folded.children[0])[0], /^ ● Read a b\.ts ×2/);
+	running.addChild(read("c.ts"));
+	const row = new ToolExecutionComponent("read", "running", { path: "a b.ts" }, { showImages: false }, rowRenderers("read"), ui, cwd) as any;
+	row.setArgsComplete();
+	row.markExecutionStarted();
+	running.addChild(row);
+	assert.match(written(running.children[0])[1], /^ +\S? *Read a b\.ts$/);
+
+	for (const path of ["a\nb.ts", "@a.ts"]) assert.ok(!written(read(path)).join("").includes("\x1b]8"), path);
+});
+
+test("what a command, a file or its name contains is drawn as it is, icons of a terminal font too", () => {
+	const text = "\uE000 a \uE001 b \uE0020 c \uE0030 d \uE004e\uE004f\uE004 §1§  · end";
+	const { WRAP_MARK, CLIP_MARK, TRAILING_MARK, blockMark, layoutMark, openMark } = ansi;
+	assert.equal(stripCopyMarks(`${WRAP_MARK}${CLIP_MARK}${blockMark(12)}${layoutMark(12)}${openMark(12)}${TRAILING_MARK}`), "  · ");
+	const drawn = (name: string, args: any, output = "ok") => {
+		const row = finishedRow(name, args, output);
+		row.setExpanded(true);
+		return visible(row.render(200));
+	};
+	const [title] = drawn("read", { path: `${text}.txt` });
+	assert.equal(title, ` ● Read ${text}.txt`);
+	assert.deepEqual(drawn("read", { path: "a.txt" }, `${text}\n${text}`).slice(-2), [text, text].map((line) => `     ${line}`));
+	const bash = drawn("bash", { command: `echo '${text}'` }, text);
+	assert.equal(bash[1], `   ├ echo '${text}'`);
+	assert.equal(bash.at(-1), `     ${text}`);
+});
+
 test("a tool without its own summary shows its argument, not its name twice", () => {
 	const [line] = visible(finishedRow("ctx_reduce", { drop: "3-5" }, "done", undefined, undefined).render(100));
 	assert.match(line, /^ ● Ctx Reduce 3-5$/);
@@ -95,7 +243,7 @@ test("a tool without its own summary shows its argument, not its name twice", ()
 
 test("edit rows start in the same column as every other row", async () => {
 	writeFileSync(join(cwd, "s.py"), "a = 1\nb = 2\n");
-	const edit = new ToolExecutionComponent("edit", "edit-1", { path: "s.py", edits: [{ oldText: "b = 2", newText: "b = 3" }] }, { showImages: false }, rendererFor("edit"), ui, cwd) as any;
+	const edit = new ToolExecutionComponent("edit", "edit-1", { path: "s.py", edits: [{ oldText: "b = 2", newText: "b = 3" }] }, { showImages: false }, rowRenderers("edit"), ui, cwd) as any;
 	edit.setArgsComplete();
 	const editLines = (await settle(edit)).filter((line) => !/^─+$/.test(line.trim()));
 	const readLine = visible(finishedRow("read", { path: "s.py" }, "a = 1").render(100))[0];
@@ -104,28 +252,51 @@ test("edit rows start in the same column as every other row", async () => {
 	assert.equal(branch.search(/[├└]/), readLine.indexOf("Read"), "connectors hang under the label's first letter");
 });
 
-test("a past prompt is one line marked ❯", () => {
-	const lines = visible(new UserMessageComponent("fix the failing test").render(60));
+test("a diff tells what was not saved, and when its counts are not the smallest", async () => {
+	const diff = { lines: [], added: 3, removed: 2, chars: 9, omitted: 5, approximate: true };
+	const write = await settle(finishedRow("write", { path: "a.ts", content: "x" }, "ok", { _type: "diff", diff }));
+	assert.deepEqual(write.slice(1), ["   └ +3 -2 (approximate) • 5 changed lines not saved"]);
+	const line = { type: "add", oldNum: null, newNum: 1, content: "x" };
+	const bash = await settle(finishedRow("bash", { command: "cat > a.ts <<'X'\nx\nX" }, "(no output)", { fileEdits: [{ path: "a.ts", created: true, diff: { lines: [line], added: 2, removed: 0, chars: 3, omitted: 1 } }] }), 200);
+	assert.match(bash[1], /\+2 • 1 hunk • new file • 1 changed line not saved$/);
+
+	// Two blocks changing places are too many equal lines to compare exactly.
+	const [x, y] = ["x", "y"].map((name) => `${name}\n`.repeat(1100));
+	const edit = new ToolExecutionComponent("edit", "edit-approximate", { path: "s.txt", edits: [{ oldText: x + y, newText: y + x }] }, { showImages: false }, rowRenderers("edit"), ui, cwd) as any;
+	edit.setArgsComplete();
+	assert.match((await settle(edit)).join("\n"), /\+2200 -2200 \(approximate\)/);
+});
+
+test("a past prompt is one line marked ❯", async (t) => {
+	const root = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+	t.after(await startToolSession(handlers, root));
+	root.addChild(new UserMessageComponent("fix the failing test"));
+	const lines = visible(root.render(60));
 	assert.deepEqual(lines.map((line) => line.trimEnd()), [" ❯ fix the failing test"]);
 });
 
 test("a bash command that only edits a file is drawn as an edit with its diff", async () => {
 	writeFileSync(join(cwd, "stats.py"), "def mean(values):\n    return 0\n");
 	const command = "sed -i.bak 's/return 0/return 1/' stats.py";
-	const result = await tools.get("bash").execute("bash-sed", { command }, undefined, undefined);
+	const result = await mergedTool("bash").execute("bash-sed", { command });
 	assert.equal(readFileSync(join(cwd, "stats.py"), "utf8"), "def mean(values):\n    return 1\n", "the command ran unchanged");
 	const [edit] = result.details.fileEdits;
 	assert.equal(edit.path, "stats.py");
 	assert.equal(edit.diff.added, 1);
 	assert.equal(edit.diff.removed, 1);
-	const row = new ToolExecutionComponent("bash", "bash-sed", { command }, { showImages: false }, rendererFor("bash"), ui, cwd) as any;
+	const row = new ToolExecutionComponent("bash", "bash-sed", { command }, { showImages: false }, rowRenderers("bash"), ui, cwd) as any;
 	row.setArgsComplete();
 	row.updateResult(result, false);
 	const lines = await settle(row);
 	assert.match(lines[0], /^ ● Edit \(sed\) stats\.py/);
 	assert.ok(lines.some((line) => /return 1/.test(line)), "shows the changed line");
 	// A successful edit that prints "exit code: 1" is still drawn as an edit.
-	const mentions = new ToolExecutionComponent("bash", "bash-sed-2", { command }, { showImages: false }, rendererFor("bash"), ui, cwd) as any;
+	// In a narrow window the time stays at the end of the header, which takes one row.
+	const narrow = new ToolExecutionComponent("bash", "bash-sed-3", { command: command.replace("stats.py", "some/very/long/folder/name/stats.py") }, { showImages: false }, rowRenderers("bash"), ui, cwd) as any;
+	narrow.setArgsComplete();
+	narrow.updateResult({ ...result, durationMs: 5000 }, false);
+	assert.match(visible(narrow.render(40))[0], /^ ● Edit \(sed\) some.*… +5s$/);
+	const mentions = new ToolExecutionComponent("bash", "bash-sed-2", { command }, { showImages: false }, rowRenderers("bash"), ui, cwd) as any;
 	mentions.setArgsComplete();
 	mentions.updateResult({ ...result, content: [{ type: "text", text: "exit code: 1" }] }, false);
 	assert.match((await settle(mentions))[0], /^ ● Edit \(sed\) stats\.py/);
@@ -136,7 +307,7 @@ test("a bash command that only edits a file is drawn as an edit with its diff", 
 	assert.equal(chat.children.length, 2);
 });
 
-test("pi-subagents' Agent rows, notices and widget use tool-row markers", () => {
+test("pi-subagents' Agent rows, notices and widget use tool-row markers", async (ctx) => {
 	const done = visible(finishedRow("Agent", { description: "Check the tests", subagent_type: "Explore" }, "All pass.", {
 		status: "completed", toolUses: 2, tokens: "12.3k tokens", durationMs: 5200,
 	}, undefined).render(100));
@@ -147,6 +318,9 @@ test("pi-subagents' Agent rows, notices and widget use tool-row markers", () => 
 		role: "custom", customType: "subagent-notification", display: true, content: "done",
 		details: { description: "Check the tests", status: "completed", toolUses: 1, totalTokens: 28500, durationMs: 5000, turnCount: 1, resultPreview: "Both tests pass.\nmore" },
 	} as any, () => undefined) as any;
+	const root = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+	ctx.after(await startToolSession(handlers, root));
+	root.addChild(notice);
 	const noticeLines = visible(notice.render(80));
 	assert.ok(noticeLines.includes(" ● Agent Check the tests completed"), noticeLines.join(" / "));
 	assert.ok(noticeLines.includes("   ├ 1 tool use · 28.5k tokens · 5s"), noticeLines.join(" / "));
@@ -156,9 +330,13 @@ test("pi-subagents' Agent rows, notices and widget use tool-row markers", () => 
 	let factory: any;
 	const sessionUi: any = {
 		setWidget: (key: string, content: any) => { if (key === "agents") factory = content; },
-		notify() {}, getEditorComponent: () => undefined, setEditorComponent() {}, theme: themes.theme,
+		notify() {}, getEditorComponent: () => () => ({ render: () => [] }),
+		setEditorComponent(factory: any) { factory(widgetUi, {}, {}); }, theme: themes.theme,
 	};
-	for (const handler of handlers.get("session_start") ?? []) handler({ reason: "startup" }, { hasUI: true, ui: sessionUi });
+	const widgetUi = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+	const session = { sessionManager: {}, mode: "tui", hasUI: true, ui: sessionUi, isProjectTrusted: () => false };
+	const nativeWidget = sessionUi.setWidget;
+	for (const handler of handlers.get("session_start") ?? []) await handler({ reason: "startup" }, session);
 	const t = themes.theme;
 	let frame = "⠹";
 	sessionUi.setWidget("agents", () => ({
@@ -169,7 +347,7 @@ test("pi-subagents' Agent rows, notices and widget use tool-row markers", () => 
 		],
 		invalidate() {},
 	}));
-	const component = factory({}, t);
+	const component = factory(widgetUi, t);
 	const widget = visible(component.render(80));
 	assert.equal(widget[0], " ● Agents");
 	assert.equal(widget[1], "   └ ⠹ Agent  Check");
@@ -187,12 +365,15 @@ test("pi-subagents' Agent rows, notices and widget use tool-row markers", () => 
 		],
 		invalidate() {},
 	}));
-	const failedRaw = factory({}, t).render(120);
+	const failedRaw = factory(widgetUi, t).render(120);
 	const failed = visible(failedRaw);
 	assert.equal(failed.length, 2, JSON.stringify(failed));
 	assert.equal(failed[1], "   └ ● Explore  Spinner test · 2.9s error: All 3 credential(s) exhausted for codex Credential issues (");
 	assert.ok(failedRaw[1].includes(`${t.getFgAnsi("error")}\x1b[1m●`) || failedRaw[1].includes(`${t.getFgAnsi("error")}●`), JSON.stringify(failedRaw[1]));
 	assert.ok(!failedRaw[1].includes("\n"));
+	for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, session);
+	assert.equal(sessionUi.setWidget, nativeWidget);
+	assert.equal(visible(component.render(80))[0], "● Agents");
 });
 
 test("the status line under a command is dim, as in pi-polish; errors stay red", () => {
@@ -203,7 +384,7 @@ test("the status line under a command is dim, as in pi-polish; errors stay red",
 	assert.ok(grep.includes(`${dim}2 matches`), JSON.stringify(grep));
 	const bash = statusOf(finishedRow("bash", { command: "ls" }, "a\nb"));
 	assert.ok(bash.includes(`${dim}Done`), JSON.stringify(bash));
-	const failed = new ToolExecutionComponent("read", "read-err", { path: "missing.ts" }, { showImages: false }, rendererFor("read"), ui, cwd) as any;
+	const failed = new ToolExecutionComponent("read", "read-err", { path: "missing.ts" }, { showImages: false }, rowRenderers("read"), ui, cwd) as any;
 	failed.setArgsComplete();
 	failed.updateResult({ content: [{ type: "text", text: "ENOENT: no such file" }], isError: true }, false);
 	const errorLine = statusOf(failed);
@@ -213,7 +394,7 @@ test("the status line under a command is dim, as in pi-polish; errors stay red",
 test("a failed command shows its exit code, or Failed when it has none", () => {
 	const error = themes.theme.getFgAnsi("error");
 	const rowOf = (text: string, isError: boolean, expanded = false) => {
-		const row = new ToolExecutionComponent("bash", `bash-${Math.random()}`, { command: "x" }, { showImages: false }, rendererFor("bash"), ui, cwd) as any;
+		const row = new ToolExecutionComponent("bash", `bash-${Math.random()}`, { command: "x" }, { showImages: false }, rowRenderers("bash"), ui, cwd) as any;
 		row.setArgsComplete();
 		row.setExpanded(expanded);
 		row.updateResult({ content: [{ type: "text", text }], isError }, false);
@@ -222,7 +403,7 @@ test("a failed command shows its exit code, or Failed when it has none", () => {
 	const statusOf = (text: string, isError: boolean) => rowOf(text, isError).find((line: string) => /[├└]/.test(plain(line))) ?? "";
 	// pi's non-zero exit: isError, and a last line with the code that is neither counted nor repeated.
 	const exited = statusOf("partial\n\nCommand exited with code 127\n", true);
-	assert.ok(exited.includes(`${error}Exit 127`) && plain(exited).includes("(1 lines)"), JSON.stringify(exited));
+	assert.ok(exited.includes(`${error}Exit 127`) && plain(exited).includes("(1 line)"), JSON.stringify(exited));
 	assert.ok(!rowOf("partial\n\nCommand exited with code 127", true, true).some((line) => plain(line).includes("Command exited")));
 	// Only the last line counts.
 	const nested = statusOf("child exit code: 2\nCommand exited with code 1", true);
@@ -238,24 +419,16 @@ test("a failed command shows its exit code, or Failed when it has none", () => {
 });
 
 test("a running command's source keeps its color; only status lines are dim", async () => {
-	const fire = async (event: string) => {
-		for (const handler of handlers.get(event) ?? []) await handler({}, { ui: {}, hasUI: false });
-	};
 	const accent = themes.theme.getFgAnsi("accent");
 	const dim = themes.theme.getFgAnsi("dim");
-	await fire("agent_start");
-	try {
-		const row = new ToolExecutionComponent("bash", "bash-running", { command: "for f in *.py; do\n  echo $f\ndone" }, { showImages: false }, rendererFor("bash"), ui, cwd) as any;
-		row.setArgsComplete();
-		row.markExecutionStarted();
-		const lines = row.render(100);
-		// The command preview under the header (the header's own summary is the first line).
-		const source = lines.find((line: string) => /[├└│]/.test(plain(line)) && plain(line).includes("for f in")) ?? "";
-		assert.ok(source, `command preview shown: ${JSON.stringify(lines.map(plain))}`);
-		assert.ok(source.includes(`${accent}for f in`) && !source.includes(`${dim}for f in`), JSON.stringify(source));
-	} finally {
-		await fire("agent_end");
-	}
+	const row = new ToolExecutionComponent("bash", "bash-running", { command: "for f in *.py; do\n  echo $f\ndone" }, { showImages: false }, rowRenderers("bash"), ui, cwd) as any;
+	row.setArgsComplete();
+	row.markExecutionStarted();
+	const lines = row.render(100);
+	// The command preview under the header (the header's own summary is the first line).
+	const source = lines.find((line: string) => /[├└│]/.test(plain(line)) && plain(line).includes("for f in")) ?? "";
+	assert.ok(source, `command preview shown: ${JSON.stringify(lines.map(plain))}`);
+	assert.ok(source.includes(`${accent}for f in`) && !source.includes(`${dim}for f in`), JSON.stringify(source));
 });
 
 test("the ctrl+o hint is in parentheses, and never nested inside another pair", () => {

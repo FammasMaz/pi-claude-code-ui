@@ -1,3 +1,4 @@
+import { hostApi } from "./host-api.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
@@ -27,8 +28,9 @@ themes.initTheme("dark", false);
 let command: any;
 const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
 (await import("../extensions/index.ts")).default({
+	...hostApi,
 	registerTool() {},
-	registerCommand(name, spec) { if (name === "cc-tools") command = spec; },
+	registerCommand(name: string, spec: any) { if (name === "cc-tools") command = spec; },
 	registerShortcut() {},
 	on: (name: string, handler: any) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
 	getThinkingLevel: () => "high",
@@ -41,17 +43,29 @@ test.after(() => {
 	rmSync(agentDir, { recursive: true, force: true });
 });
 
-const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "").replace(/[\uE000\uE001]/g, "");
-const ctx = { ui: { invalidate() {}, requestRender() {} } };
+const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "");
+const { Container } = await import("@earendil-works/pi-tui");
+const tui = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+const ctx = {
+	mode: "tui", hasUI: true, sessionManager: {}, isProjectTrusted: () => false,
+	ui: {
+		notify() {}, invalidate() {}, requestRender() {},
+		getEditorComponent: () => () => ({ render: () => [] }),
+		setEditorComponent: (factory: any) => factory(tui, {}, {}),
+	},
+};
 
 async function emit(name: string, event: any) {
 	for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
 }
 
-test("early finish_reason stop keeps thinking live and records the real duration", async () => {
+test("early finish_reason stop keeps thinking live and records the real duration", async (t) => {
+	await emit("session_start", {});
+	t.after(() => emit("session_shutdown", {}));
 	// The shared partial, as pi-ai mutates it; stopReason is already "stop".
 	const partial: any = { role: "assistant", content: [], stopReason: "stop" };
 	const component = new AssistantMessageComponent(undefined, true);
+	tui.addChild(component);
 	const render = () => component.render(100).map((line: string) => plain(line).trimEnd()).join("\n");
 
 	await emit("message_start", { message: { ...partial } });
@@ -90,9 +104,12 @@ test("early finish_reason stop keeps thinking live and records the real duration
 	assert.match(render(), /Thought for 1s/);
 });
 
-test("streaming preview is opt-in and respects manual expansion", async () => {
+test("streaming preview is opt-in and respects manual expansion", async (t) => {
+	await emit("session_start", {});
+	t.after(() => emit("session_shutdown", {}));
 	const message: any = { role: "assistant", api: "openai-responses", content: [{ type: "thinking", thinking: "first\n\nmiddle\n\nlast" }] };
 	const component = new AssistantMessageComponent(undefined, true);
+	tui.addChild(component);
 	const render = () => {
 		component.updateContent(message, true);
 		return plain(component.render(80).join("\n"));
@@ -100,14 +117,14 @@ test("streaming preview is opt-in and respects manual expansion", async () => {
 	await emit("message_start", { message });
 	await emit("message_update", { message, assistantMessageEvent: { type: "thinking_start" } });
 	assert.match(render(), /first/);
-	await command.handler("thinking preview 2", { hasUI: false });
+	await command.handler("thinking preview 2", ctx);
 	assert.doesNotMatch(render(), /first/);
 	assert.match(render(), /last/);
 	component.setHideThinkingBlock(false);
 	assert.match(render(), /first/);
 	component.setHideThinkingBlock(true);
 	assert.doesNotMatch(render(), /first/);
-	await command.handler("thinking preview off", { hasUI: false });
+	await command.handler("thinking preview off", ctx);
 	assert.match(render(), /first/);
 	await emit("message_end", { message });
 });

@@ -7,8 +7,8 @@ import test from "node:test";
 import "./ts-resolve-loader.mjs";
 register("./ts-resolve-loader.mjs", import.meta.url);
 
-const colors = await import("../extensions/theme-colors.ts");
-const terminal = await import("../extensions/terminal-theme.ts");
+const colors = await import("../extensions/presentation/theme-colors.ts");
+const terminal = await import("../extensions/host/terminal-theme.ts");
 
 type Rgb = { r: number; g: number; b: number };
 const hex = (h: string): Rgb => ({ r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16) });
@@ -74,11 +74,12 @@ test("diff highlighting uses the pi theme's syntax colors", async () => {
 	assert.notEqual(colors.shikiThemeFromPiTheme(other)?.name, theme.name, "new colors get a new name (Shiki caches by name)");
 	assert.equal(colors.shikiThemeFromPiTheme({ getFgAnsi: () => "" }), null);
 
-	const { codeToANSI } = await import("@shikijs/cli");
-	const ansi = await codeToANSI("def f():\n    return 'x'  # done\n", "python", theme as any);
-	assert.match(ansi, /\x1b\[38;2;139;161;181mdef/, "keyword in syntaxKeyword");
-	assert.match(ansi, /\x1b\[38;2;148;165;126m'x'/, "string in syntaxString");
-	assert.match(ansi, /\x1b\[38;2;160;157;153m# done/, "comment in syntaxComment");
+	const { codeToTokensBase } = await import("shiki");
+	const tokens = (await codeToTokensBase("def f():\n    return 'x'  # done\n", { lang: "python", theme: theme as any })).flat();
+	const colorOf = (text: string) => tokens.find(({ content }) => content.trim() === text)?.color?.toLowerCase();
+	assert.equal(colorOf("def"), "#8ba1b5", "keyword in syntaxKeyword");
+	assert.equal(colorOf("'x'"), "#94a57e", "string in syntaxString");
+	assert.equal(colorOf("# done"), "#a09d99", "comment in syntaxComment");
 });
 
 test("focus-in asks the terminal for its color scheme, and focus events never reach the editor", () => {
@@ -89,7 +90,7 @@ test("focus-in asks the terminal for its color scheme, and focus events never re
 	const ui = { onTerminalInput: (fn: (data: string) => unknown) => { listener = fn; return () => { listener = undefined; }; } };
 
 	const io = { input, write: (d: string) => { writes.push(d); } };
-	terminal.startFocusResync(ui, () => enabled, io);
+	const first = terminal.startFocusResync(ui, () => enabled, io);
 	assert.deepEqual(writes, ["\x1b[?1004h"], "turns on focus reporting");
 
 	input.emit("data", "\x1b[I");
@@ -102,18 +103,71 @@ test("focus-in asks the terminal for its color scheme, and focus events never re
 	assert.equal(listener?.("a"), undefined, "ordinary input passes through");
 
 	// Re-registering (session switch, /reload) keeps a single stdin listener.
-	terminal.startFocusResync(ui, () => enabled, io);
+	first?.dispose();
+	const stop = terminal.startFocusResync(ui, () => enabled, io);
 	assert.equal(input.listenerCount("data"), 1);
 
 	enabled = false;
 	const before = writes.length;
 	input.emit("data", "\x1b[I");
 	assert.equal(writes.length, before, "nothing is requested while the option is off");
+	stop?.dispose();
+	assert.equal(listener, undefined);
+	assert.equal(input.listenerCount("data"), 0);
+});
+
+test("focus subscriptions coexist and only the last owner releases terminal input", () => {
+	const input = new EventEmitter();
+	const writes: string[] = [];
+	const io = { input, write: (data: string) => writes.push(data) };
+	const listeners = new Set<Function>();
+	const ui = { onTerminalInput(fn: Function) { listeners.add(fn); return () => listeners.delete(fn); } };
+	const stopA = terminal.startFocusResync(ui, () => true, io);
+	const stopB = terminal.startFocusResync(ui, () => false, io);
+	assert.equal(listeners.size, 2);
+	assert.equal(input.listenerCount("data"), 1);
+	input.emit("data", "\x1b[I");
+	assert.deepEqual(writes, ["\x1b[?1004h", "\x1b[?996n"]);
+	stopB?.dispose();
+	stopB?.dispose();
+	assert.equal(listeners.size, 1);
+	assert.equal(input.listenerCount("data"), 1);
+	stopA?.dispose();
+	assert.equal(listeners.size, 0);
+	assert.equal(input.listenerCount("data"), 0);
+	assert.equal(writes.at(-1), "\x1b[?1004l");
+});
+
+test("fullscreen mouse owns focus reporting; release must not disable it", () => {
+	const input = new EventEmitter();
+	const writes: string[] = [];
+	const io = { input, write: (data: string) => writes.push(data) };
+	const stop = terminal.startFocusResync({}, () => true, io, true);
+	input.emit("data", "\x1b[I");
+	stop?.dispose();
+	assert.deepEqual(writes, ["\x1b[?996n"]);
+	assert.equal(input.listenerCount("data"), 0);
+});
+
+test("retired sessions cannot run deferred UI work", async () => {
+	const { SessionRuntime } = await import("../extensions/session/runtime.ts");
+	const runtime = new SessionRuntime({ hasUI: true } as any, data => data);
+	const calls: string[] = [];
+	runtime.defer(() => calls.push("old"), 0);
+	runtime.dispose();
+	runtime.defer(() => calls.push("after shutdown"), 0);
+	const next = new SessionRuntime({ hasUI: true } as any, data => data);
+	await new Promise<void>(resolve => {
+		next.defer(() => calls.push("new"), 0);
+		setTimeout(resolve, 5);
+	});
+	next.dispose();
+	assert.deepEqual(calls, ["new"]);
 });
 
 test("without a TTY (pi --mode rpc) stdin is left paused so pi's reader gets the first request", async () => {
 	const { spawnSync } = await import("node:child_process");
-	const moduleUrl = new URL("../extensions/terminal-theme.ts", import.meta.url).href;
+	const moduleUrl = new URL("../extensions/host/terminal-theme.ts", import.meta.url).href;
 	const script = `
 		const t = await import(${JSON.stringify(moduleUrl)});
 		t.startFocusResync({ onTerminalInput: () => () => {} }, () => true);

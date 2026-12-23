@@ -5,10 +5,7 @@ import { register } from "node:module";
 import "./ts-resolve-loader.mjs";
 register("./ts-resolve-loader.mjs", import.meta.url);
 
-// extensions/index.ts is the extension's single default-export entry point; the
-// math preprocessing internals live inside it and are reached through the
-// __mathPreprocessInternals namespace added for these regression tests (issue #33).
-const { __mathPreprocessInternals } = await import("../extensions/index.ts");
+const { buildParagraphSegments } = await import("../extensions/presentation/math.ts"); // issue #33
 
 interface Segment {
 	kind: string;
@@ -39,7 +36,7 @@ function identityTheme(): Record<string, (text: string) => string> {
 }
 
 function buildSegments(text: string): Segment[] {
-	return __mathPreprocessInternals.buildParagraphSegments(
+	return buildParagraphSegments(
 		text,
 		identityTheme() as never,
 		undefined,
