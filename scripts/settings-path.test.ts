@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getUserSettingsPath } from "../extensions/settings-path.ts";
+import { getUserSettingsPath } from "../extensions/settings/settings-path.ts";
 
 test("uses Pi's configured agent directory", () => {
 	const previous = process.env.PI_CODING_AGENT_DIR;

@@ -1,4 +1,4 @@
-import { toolRegistry } from "./tool-registry.mjs";
+import { hostApi, rowRenderers, startToolSession } from "./host-api.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
@@ -19,20 +19,24 @@ const settingsPath = join(agentDir, "settings.json");
 writeFileSync(settingsPath, JSON.stringify({ terminalTheme: false, thinkingMode: "latest" }));
 
 const { AssistantMessageComponent, ToolExecutionComponent } = await import("@earendil-works/pi-coding-agent");
-const { Container } = await import("@earendil-works/pi-tui");
+const { Container, visibleWidth } = await import("@earendil-works/pi-tui");
 const themes = await import("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
 themes.initTheme("dark", false);
 
-const { tools, registration, rendererFor } = toolRegistry({ modern: true });
+const handlers = new Map<string, any[]>();
+const tools = new Map<string, any>();
 const commands = new Map<string, any>();
 (await import("../extensions/index.ts")).default({
-	...registration,
+	...hostApi,
+	registerTool: (tool: any) => tools.set(tool.name, tool),
 	registerCommand: (name: string, command: any) => commands.set(name, command),
 	registerShortcut() {},
-	on() {},
+	on(name: string, callback: any) { handlers.set(name, [...(handlers.get(name) ?? []), callback]); },
 	getThinkingLevel: () => "off",
 	getAllTools: () => [...tools.values()],
 } as any);
+
+const { HiddenThinkingSummary } = await import("../extensions/presentation/thinking.ts");
 
 test.after(() => {
 	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -40,8 +44,10 @@ test.after(() => {
 	rmSync(agentDir, { recursive: true, force: true });
 });
 
-const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "").replace(/[\uE000\uE001]/g, "");
-const ui = { requestRender() {} };
+const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "");
+const ui = Object.assign(new Container(), { terminal: {}, requestRender() {} });
+const sessionManager = {};
+test.after(await startToolSession(handlers, ui, sessionManager));
 
 /** An assistant message as pi adds it: thinking, then text and/or tool calls. */
 function assistant(thought: string, extra: any[]) {
@@ -50,15 +56,20 @@ function assistant(thought: string, extra: any[]) {
 }
 
 function tool(path: string) {
-	const row = new ToolExecutionComponent("read", `read-${path}`, { path }, { showImages: false }, rendererFor("read"), ui as any, agentDir) as any;
+	const row = new ToolExecutionComponent("read", `read-${path}`, { path }, { showImages: false }, rowRenderers("read"), ui as any, agentDir) as any;
 	row.setArgsComplete();
 	row.updateResult({ content: [{ type: "text", text: "1\n2" }], isError: false }, false);
 	return row;
 }
 
+test("the row of a hidden thought is never wider than the window", () => {
+	for (const width of [1, 8, 30]) for (const line of new HiddenThinkingSummary("Thought for 1h 23m 45s", 0).render(width)) assert.equal(visibleWidth(line), width);
+});
+
 /** The chat the way pi builds it, one message after another. */
 function buildChat() {
 	const chat = new Container();
+	ui.addChild(chat);
 	const call = (id: string) => ({ type: "toolCall", id, name: "read", arguments: {} });
 	chat.addChild(assistant("Look at a.ts first.", [call("1")]));
 	chat.addChild(tool("a.ts"));
@@ -83,6 +94,7 @@ test("earlier messages drop their thinking and the reads around it merge into on
 
 test("text in an earlier message still separates tool rows", () => {
 	const chat = new Container();
+	ui.addChild(chat);
 	const call = (id: string) => ({ type: "toolCall", id, name: "read", arguments: {} });
 	chat.addChild(assistant("First.", [call("1")]));
 	chat.addChild(tool("a.ts"));
@@ -99,7 +111,8 @@ test("switching back to live restores every thinking row in its place", async ()
 	const chat = buildChat();
 	const handler = commands.get("cc-tools").handler;
 	const notes: string[] = [];
-	const ctx = { hasUI: true, ui: { notify: (m: string) => notes.push(m), setToolsExpanded() {}, getToolsExpanded: () => false } };
+
+	const ctx = { sessionManager, hasUI: true, ui: { notify: (m: string) => notes.push(m), setToolsExpanded() {}, getToolsExpanded: () => false } };
 	await handler("thinking live", ctx);
 	const lines = visible(chat);
 	const order = lines.filter((line: string) => /Thought for|Thinking|Read a\.ts|Read b\.ts|Read c\.ts/.test(line))
@@ -115,7 +128,7 @@ test("the default (live) mode keeps every thinking row", async () => {
 	writeFileSync(settingsPath, JSON.stringify({ terminalTheme: false }));
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	const handler = commands.get("cc-tools").handler;
-	await handler("thinking live", { hasUI: false, ui: {} });
+	await handler("thinking live", { sessionManager, hasUI: false, ui: {} });
 	const text = visible(buildChat()).join("\n");
 	assert.equal((text.match(/Thought for|Thinking/g) ?? []).length, 4, text);
 	assert.doesNotMatch(text, /Read 3 files/);

@@ -1,4 +1,5 @@
-import { toolRegistry } from "./tool-registry.mjs";
+import { hostApi, rowRenderers, startToolSession } from "./host-api.mjs";
+import { settled } from "./settled.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -17,30 +18,23 @@ const { Container } = await import("@earendil-works/pi-tui");
 const themes = await import("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
 themes.initTheme("dark", false);
 
-const { tools, registration, rendererFor } = toolRegistry({ modern: true });
-const fakePi = { ...registration, registerCommand() {}, registerShortcut() {}, on() {}, getThinkingLevel: () => "off", getAllTools: () => [...tools.values()] };
+const handlers = new Map<string, any[]>();
+const tools = new Map<string, any>();
+const fakePi = { ...hostApi, registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {}, registerShortcut() {}, on(name: string, callback: any) { handlers.set(name, [...(handlers.get(name) ?? []), callback]); }, getThinkingLevel: () => "off", getAllTools: () => [...tools.values()] };
 (await import("../extensions/index.ts")).default(fakePi as any);
 
 const cwd = mkdtempSync(join(tmpdir(), "theme-switch-"));
-const ui = { requestRender() {} } as any;
+const ui = { terminal: {}, requestRender() {} } as any;
+test.after(await startToolSession(handlers, ui));
 test.after(() => {
 	themes.setTheme("dark", false);
 	rmSync(cwd, { recursive: true, force: true });
 });
 
-async function settle(component: any, width = 120): Promise<string> {
-	for (let previous = "", same = 0, i = 0; i < 400; i++) {
-		const current = component.render(width).join("\n");
-		same = current === previous && !current.includes("rendering") ? same + 1 : 0;
-		if (same >= 3) return current;
-		previous = current;
-		await new Promise((done) => setTimeout(done, 10));
-	}
-	throw new Error("row never settled");
-}
+const settle = async (component: any, width = 120): Promise<string> => (await settled(component, width)).join("\n");
 
 function editRow(path: string) {
-	const row = new ToolExecutionComponent("edit", `edit-${Math.random()}`, { path, edits: [{ oldText: "const r10 = 10;", newText: "const r10 = 1000;" }] }, { showImages: false }, rendererFor("edit"), ui, cwd) as any;
+	const row = new ToolExecutionComponent("edit", `edit-${Math.random()}`, { path, edits: [{ oldText: "const r10 = 10;", newText: "const r10 = 1000;" }] }, { showImages: false }, rowRenderers("edit"), ui, cwd) as any;
 	row.setArgsComplete();
 	return row;
 }
@@ -48,7 +42,7 @@ function editRow(path: string) {
 function groupedRows(expanded: boolean) {
 	const chat = new Container();
 	for (const [name, args, text] of [["grep", { pattern: "foo" }, "a.ts:1: foo"], ["read", { path: "b.ts" }, "line1\nline2"]] as const) {
-		const row = new ToolExecutionComponent(name, `${name}-${Math.random()}`, args, { showImages: false }, rendererFor(name), ui, cwd) as any;
+		const row = new ToolExecutionComponent(name, `${name}-${Math.random()}`, args, { showImages: false }, rowRenderers(name), ui, cwd) as any;
 		row.setArgsComplete();
 		row.updateResult({ content: [{ type: "text", text }], isError: false }, false);
 		chat.addChild(row);

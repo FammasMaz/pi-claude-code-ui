@@ -1,9 +1,12 @@
+import { hostApi } from "./host-api.mjs";
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { visibleWidth } from "@earendil-works/pi-tui";
 
 import "./ts-resolve-loader.mjs";
 register("./ts-resolve-loader.mjs", import.meta.url);
@@ -21,10 +24,11 @@ process.env.PI_CODING_AGENT_DIR = agentDir;
 mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
 
 const themeModule = await import("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
-const { easeTokenCount } = await import("../extensions/spinner.ts");
+const { easeTokenCount } = await import("../extensions/working-line/tokens.ts");
 themeModule.initTheme("dark", false);
 const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
 (await import("../extensions/spinner.ts")).default({
+	...hostApi,
 	on: (event: string, handler: any) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
 	registerCommand() {},
 	registerShortcut() {},
@@ -33,8 +37,9 @@ const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown
 
 let working = "";
 const ctx = {
-	hasUI: true,
+	mode: "tui", hasUI: true, sessionManager: {}, isProjectTrusted: () => false,
 	ui: {
+		setWidget() {},
 		theme: themeModule.theme,
 		setWorkingMessage: (message?: string) => { working = message ?? ""; },
 		setWorkingIndicator() {},
@@ -58,6 +63,8 @@ async function shown(): Promise<number | undefined> {
 	await update({ type: "thinking_end", contentIndex: 99, content: "" });
 	return readCount();
 }
+
+await fire("session_start");
 
 test.after(async () => {
 	await fire("agent_end", { messages: [] });
@@ -136,4 +143,48 @@ test("easing: large gaps move fast, small ones by at least a token, never past t
 	assert.equal(easeTokenCount(999, 1_000, 5_000), 1_000, "never past the target");
 	assert.equal(easeTokenCount(500, 400, 50), 472, "eases down after a downward correction too");
 	assert.equal(easeTokenCount(42, 42, 50), 42);
+});
+
+test("the working line names a tool as its row does, without where it comes from", async () => {
+	const { describeToolActivity } = await import("../extensions/working-line/activity.ts");
+	for (const [name, label] of [
+		["mcp__my.srv__web_search", "Web Search"], ["mcp__srv__a.b", "a.b"], ["models.classify", "models.classify"], ["bg_status", "Background Status"],
+	]) assert.equal(describeToolActivity(name, {}), `Running ${label}`);
+});
+
+test("a long command does not wrap the working line: the time and the count stay", async () => {
+	const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
+	const line = () => working.replace(/\x1b\[[0-9;]*m/g, "");
+	try {
+		Object.defineProperty(process.stdout, "columns", { value: 80, configurable: true });
+		await fire("agent_start");
+		await fire("turn_start");
+		await update({ type: "thinking_start", contentIndex: 0 });
+		mock.timers.tick(2_000);
+		for (const [toolCallId, command] of [["a", "echo a"], ["b", `echo ${"长".repeat(60)}`]]) {
+			await fire("tool_execution_start", { toolCallId, toolName: "bash", args: { command } });
+		}
+		assert.match(line(), /^Running echo 长+ \(\+1 more\)… \(.*\ds\)$/);
+		assert.ok(visibleWidth(line()) <= 76 && visibleWidth(line()) >= 74, `${visibleWidth(line())}: ${line()}`);
+		assert.doesNotMatch(working, /长\x1b/, "the rest keeps the color");
+		// The time and the count stay longest.
+		for (const width of [60, 50, 40]) {
+			Object.defineProperty(process.stdout, "columns", { value: width, configurable: true });
+			await fire("tool_execution_start", { toolCallId: "b", toolName: "ls", args: { path: "dir1\ndir2\r\x07/a/long/way/down" } });
+			assert.match(line(), /^Listing d.* \(\+1 more\)… \(.*\ds\)$/);
+			assert.ok(visibleWidth(line()) <= width - 4, `${width}: ${line()}`);
+			assert.doesNotMatch(line(), /[\x00-\x1f]/);
+		}
+		mock.timers.tick(4_350_000);
+		for (const width of [30, 26, 20]) {
+			Object.defineProperty(process.stdout, "columns", { value: width, configurable: true });
+			await fire("tool_execution_start", { toolCallId: "b", toolName: "ls", args: { path: "way/down" } });
+			assert.match(line(), /^\S.*… \(1h 12m .*s\)$/);
+			assert.ok(visibleWidth(line()) <= width - 4, `${width}: ${line()}`);
+		}
+	} finally {
+		if (columns) Object.defineProperty(process.stdout, "columns", columns);
+		else delete (process.stdout as any).columns;
+		await fire("agent_end");
+	}
 });

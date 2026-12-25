@@ -1,4 +1,4 @@
-import { toolRegistry } from "./tool-registry.mjs";
+import { hostApi, rowRenderers, startToolSession } from "./host-api.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
@@ -9,10 +9,8 @@ import test from "node:test";
 import "./ts-resolve-loader.mjs";
 register("./ts-resolve-loader.mjs", import.meta.url);
 
-// Click-to-expand in fullscreen. The full behaviour (pi's ScrollView keeping the clicked row
-// under the mouse) needs pi >= 1.4 and was checked live in Rex; these cover what the 0.79 dev
-// dependency can run: which clicks toggle, that an expanding click stops the transcript from
-// following its end, and the scroll position that reveals the new lines.
+// Unit coverage for click selection, scroll anchoring and reveal position. The
+// real ScrollView dispatch path is covered separately in fullscreen-mouse.test.mjs.
 process.env.COLORTERM = "truecolor";
 const agentDir = mkdtempSync(join(tmpdir(), "click-toggle-"));
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -24,13 +22,17 @@ const { Container } = await import("@earendil-works/pi-tui");
 const themes = await import("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
 themes.initTheme("dark", false);
 const extension = await import("../extensions/index.ts");
+const interaction = await import("../extensions/presentation/interaction.ts");
+const { toolRowPad } = await import("../extensions/presentation/groups.ts");
 
-const { tools, registration, rendererFor } = toolRegistry({ modern: true });
+const tools = new Map<string, any>();
+const handlers = new Map<string, any[]>();
 extension.default({
-	...registration,
+	...hostApi,
+	registerTool: (tool: any) => tools.set(tool.name, tool),
 	registerCommand() {},
 	registerShortcut() {},
-	on() {},
+	on(name: string, callback: any) { handlers.set(name, [...(handlers.get(name) ?? []), callback]); },
 	getThinkingLevel: () => "off",
 	getAllTools: () => [...tools.values()],
 } as any);
@@ -41,10 +43,10 @@ test.after(() => {
 	rmSync(agentDir, { recursive: true, force: true });
 });
 
-const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "").replace(/[\uE000\uE001]/g, "");
+const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m|\x1b\][^\x07]*\x07/g, "");
 
 /** Pi's TUI as rows see it, with the fullscreen transcript's scroll view. */
-function fakeUi(following: boolean) {
+async function fakeUi(t: test.TestContext, following: boolean) {
 	const scrollCalls: Array<{ top: number; options?: unknown }> = [];
 	const view = {
 		isFollowingEnd: following,
@@ -53,13 +55,15 @@ function fakeUi(following: boolean) {
 			scrollCalls.push({ top, options });
 		},
 	};
-	return { ui: { requestRender() {}, getPrimaryScrollView: () => view }, scrollCalls };
+	const ui = { terminal: {}, requestRender() {}, getPrimaryScrollView: () => view };
+	t.after(await startToolSession(handlers, ui));
+	return { ui, scrollCalls };
 }
 
 function group(ui: any) {
 	const chat = new Container();
 	for (const [name, args, text] of [["read", { path: "a.ts" }, "1\n2"], ["bash", { command: "ls" }, "a"]] as const) {
-		const row = new ToolExecutionComponent(name, `${name}-${Math.random()}`, args, { showImages: false }, rendererFor(name), ui, agentDir) as any;
+		const row = new ToolExecutionComponent(name, `${name}-${Math.random()}`, args, { showImages: false }, rowRenderers(name), ui, agentDir) as any;
 		row.setArgsComplete();
 		row.updateResult({ content: [{ type: "text", text }], isError: false }, false);
 		chat.addChild(row);
@@ -75,8 +79,8 @@ function click(rows: any, clickCount: number) {
 	return { type: "click", button: "left", x: 5, y, width: 100, height: lines.length, screenY: 10 + y, clickCount };
 }
 
-test("a click toggles a group; the second click of a double-click does not undo it", () => {
-	const { ui } = fakeUi(false);
+test("a click toggles a group; the second click of a double-click does not undo it", async (t) => {
+	const { ui } = await fakeUi(t, false);
 	const rows = group(ui);
 	assert.ok(rows.handleMouse(click(rows, 1))?.handled, "first click handled");
 	assert.equal(rows.tools.every((tool: any) => tool.expanded === true), true, "expanded");
@@ -86,8 +90,8 @@ test("a click toggles a group; the second click of a double-click does not undo 
 	assert.equal(rows.tools.some((tool: any) => tool.expanded === true), false, "a later single click collapses it");
 });
 
-test("expanding by click stops the transcript from following its end; collapsing leaves it alone", () => {
-	const { ui, scrollCalls } = fakeUi(true);
+test("expanding by click stops the transcript from following its end; collapsing leaves it alone", async (t) => {
+	const { ui, scrollCalls } = await fakeUi(t, true);
 	const rows = group(ui);
 	rows.handleMouse(click(rows, 1));
 	assert.deepEqual(scrollCalls, [{ top: 40, options: { disableFollow: true } }], "the row stays where it was clicked");
@@ -96,7 +100,7 @@ test("expanding by click stops the transcript from following its end; collapsing
 });
 
 test("the new lines are revealed without pushing the clicked row's header off screen", () => {
-	const reveal = extension.revealScrollTop;
+	const reveal = interaction.revealScrollTop;
 	// A 10-line viewport scrolled to line 40, so lines 40-49 are visible.
 	assert.equal(reveal(42, 5, 40, 10), 40, "fits below: nothing moves");
 	assert.equal(reveal(47, 6, 40, 10), 43, "overflows by 3: scroll down 3");
@@ -105,7 +109,7 @@ test("the new lines are revealed without pushing the clicked row's header off sc
 });
 
 test("a wrapped last line continues under blank space, not under a connector", () => {
-	const row = new ToolExecutionComponent("read", "read-err", { path: "missing.ts" }, { showImages: false }, rendererFor("read"), { requestRender() {} } as any, agentDir) as any;
+	const row = new ToolExecutionComponent("read", "read-err", { path: "missing.ts" }, { showImages: false }, rowRenderers("read"), { requestRender() {} } as any, agentDir) as any;
 	row.setArgsComplete();
 	row.updateResult({ content: [{ type: "text", text: "ENOENT: no such file or directory, open '/tmp/a/very/long/path/that/wraps/missing.ts'" }], isError: true }, false);
 	row.setExpanded(true);
@@ -118,8 +122,8 @@ test("a wrapped last line continues under blank space, not under a connector", (
 	}
 });
 
-test("a click on any line of an expanded group closes the whole group", () => {
-	const { ui } = fakeUi(false);
+test("a click on any line of an expanded group closes the whole group", async (t) => {
+	const { ui } = await fakeUi(t, false);
 	const rows = group(ui);
 	assert.ok(rows.handleMouse(click(rows, 1))?.handled);
 	assert.ok(rows.tools.every((tool: any) => tool.expanded === true), "the sentence opens every call");
@@ -132,8 +136,8 @@ test("a click on any line of an expanded group closes the whole group", () => {
 	assert.ok(rows.tools.every((tool: any) => tool.expanded === true), "and the next click opens it again");
 });
 
-test("a group that is partly open closes on the next click instead of opening the rest", () => {
-	const { ui } = fakeUi(false);
+test("a group that is partly open closes on the next click instead of opening the rest", async (t) => {
+	const { ui } = await fakeUi(t, false);
 	const rows = group(ui);
 	rows.tools[0].setExpanded(true);
 	rows.expanded = true;
@@ -142,7 +146,8 @@ test("a group that is partly open closes on the next click instead of opening th
 });
 
 test("a press and release one cell apart is a click; a longer move is a drag", () => {
-	const { applyClickSlop } = extension;
+	const state = {};
+	const applyClickSlop = (raw: Parameters<typeof interaction.applyClickSlop>[0]) => interaction.applyClickSlop(raw, state);
 	const press = { button: 0, x: 10, y: 5 };
 	assert.deepEqual(applyClickSlop(press), press);
 	assert.equal(applyClickSlop({ button: 32, x: 11, y: 5 }), undefined, "a one-cell move while pressed is dropped");
@@ -159,10 +164,10 @@ test("a press and release one cell apart is a click; a longer move is a drag", (
 });
 
 test("a row's padding is measured from its label, so a blinking dot does not move the lines below", () => {
-	assert.equal(extension.toolRowPad(" ● Bash command"), 1);
-	assert.equal(extension.toolRowPad("   Bash command"), 1, "dot blinked off");
-	assert.equal(extension.toolRowPad(" \x1b[32m●\x1b[39m Bash"), 1);
-	assert.equal(extension.toolRowPad(" · Agent"), 1);
+	assert.equal(toolRowPad(" ● Bash command"), 1);
+	assert.equal(toolRowPad("   Bash command"), 1, "dot blinked off");
+	assert.equal(toolRowPad(" \x1b[32m●\x1b[39m Bash"), 1);
+	assert.equal(toolRowPad(" · Agent"), 1);
 });
 
 // pi's ScrollView, reduced to what the hold uses.
@@ -184,8 +189,63 @@ function fakeView(following: boolean) {
 	return { view, calls, tui: { getPrimaryScrollView: () => view, requestRender() {} } };
 }
 
+test("interleaved presses keep independent click origins and scroll holds", () => {
+	const { dispatchMouseWithClickFixes: send, pressHoldsViewAtEnd } = interaction;
+	const a = fakeView(true), b = fakeView(true);
+	const pass = (raw: any) => raw.x;
+	send(a.tui, { button: 0, x: 5, y: 3 }, pass);
+	send(b.tui, { button: 0, x: 15, y: 3 }, pass);
+	assert.ok(pressHoldsViewAtEnd(a.view));
+	assert.ok(pressHoldsViewAtEnd(b.view));
+	assert.equal(send(a.tui, { button: 0, x: 6, y: 3, release: true }, pass), 5);
+	assert.equal(a.view.isFollowingEnd, true);
+	assert.equal(b.view.isFollowingEnd, false);
+	assert.equal(send(b.tui, { button: 0, x: 14, y: 3, release: true }, pass), 15);
+	assert.equal(b.view.isFollowingEnd, true);
+});
+
+test("the stable Pi proxy authorizes only the current renderer on a reused terminal", async () => {
+	const { bindMouse, mouseState, ownsMouse } = await import("../extensions/session/mouse.ts");
+	const terminal = {};
+	const first = { terminal, children: [] };
+	const next = { terminal, children: [] };
+	let current = first;
+	const ui = new Proxy(first, { get: (_, key) => Reflect.get(current, key) });
+	const owner = { active: true };
+	const stop = bindMouse(ui, owner);
+	assert.ok(ownsMouse(first));
+	mouseState(first).press = { x: 1, y: 2, dragging: false };
+	current = next;
+	assert.ok(!ownsMouse(first));
+	assert.ok(ownsMouse(next));
+	assert.equal(mouseState(next).press, undefined);
+	stop();
+	assert.ok(!ownsMouse(next));
+});
+
+test("retiring a screen releases a press without revoking its replacement", async () => {
+	const { bindMouse, mouse, ownsMouse } = await import("../extensions/session/mouse.ts");
+	const { dispatchMouseWithClickFixes: send, pressHoldsViewAtEnd } = interaction;
+	const { tui, view } = fakeView(true);
+	const owner = { active: true };
+	const old = bindMouse(tui, owner);
+	send(tui, { button: 0, x: 5, y: 3 }, () => {});
+	assert.ok(pressHoldsViewAtEnd(view));
+	const current = bindMouse(tui, owner);
+	assert.equal(view.isFollowingEnd, true);
+	assert.ok(!pressHoldsViewAtEnd(view));
+	old();
+	assert.ok(ownsMouse(tui));
+	const failure = new Error("host error");
+	assert.throws(() => send(tui, { button: 0, x: 5, y: 3 }, () => { throw failure; }), e => e === failure);
+	assert.equal(mouse.dispatch, undefined);
+	current();
+	assert.equal(mouse.screens.has(tui), false);
+	assert.ok(!pressHoldsViewAtEnd(view));
+});
+
 test("the transcript holds still while the button is down, then follows its end again", () => {
-	const { dispatchMouseWithClickFixes } = extension;
+	const { dispatchMouseWithClickFixes } = interaction;
 	const seen: any[] = [];
 	const pass = (raw: any) => { seen.push(raw); return undefined; };
 	const { view, calls, tui } = fakeView(true);
@@ -197,10 +257,10 @@ test("the transcript holds still while the button is down, then follows its end 
 	assert.equal(seen.length, 2);
 });
 
-test("after a click that opens a row, or a scroll during the press, the view stays where it is", () => {
-	const { dispatchMouseWithClickFixes } = extension;
+test("after a click that opens a row, or a scroll during the press, the view stays where it is", async (t) => {
+	const { dispatchMouseWithClickFixes } = interaction;
 	// The click opens a group, which keeps the row in place (no snap back to the end).
-	const { ui } = fakeUi(false);
+	const { ui } = await fakeUi(t, false);
 	const rows = group(ui);
 	const opened = fakeView(true);
 	dispatchMouseWithClickFixes(opened.tui, { button: 0, x: 5, y: 3 }, () => undefined);
@@ -221,7 +281,7 @@ test("after a click that opens a row, or a scroll during the press, the view sta
 });
 
 test("a press in the editor does not hold the transcript; a press in the transcript does", () => {
-	const { dispatchMouseWithClickFixes, pressInsideScrollView } = extension;
+	const { dispatchMouseWithClickFixes, pressInsideScrollView } = interaction;
 	let followSuppressed = false;
 	const view = {
 		scrollTop: 10, contentHeight: 30, viewportHeight: 20,
@@ -252,7 +312,7 @@ test("a press in the editor does not hold the transcript; a press in the transcr
 });
 
 test("pi's jump-to-latest indicator stays hidden while a press holds the view at its end (#47)", () => {
-	const { dispatchMouseWithClickFixes, pressHoldsViewAtEnd } = extension;
+	const { dispatchMouseWithClickFixes, pressHoldsViewAtEnd } = interaction;
 	let followSuppressed = false;
 	const view = {
 		scrollTop: 10, contentHeight: 30, viewportHeight: 20,

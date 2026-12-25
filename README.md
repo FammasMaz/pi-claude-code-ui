@@ -11,7 +11,9 @@ A Claude Code style interface for [pi](https://github.com/earendil-works/pi). To
 pi install npm:pi-claude-code-ui
 ```
 
-Terminal colors need pi 1.4 or newer. The package was called `pi-claude-style-tools` before 1.0.69.
+Needs pi 1.0.1 or newer; terminal colors need pi 1.4 or newer. The package was called `pi-claude-style-tools` before 1.0.69.
+
+To go back to an earlier version, put it in place of this one, for example `npm:pi-claude-code-ui@1.0.118`, and restart pi. Sessions open in either version without conversion. Do not enable two versions at once.
 
 ## Tool calls
 
@@ -19,21 +21,24 @@ Consecutive tool calls collapse into one sentence, such as `Read 2 files, ran 1 
 
 Click a row (in pi's fullscreen mode) or press `Ctrl+O` to see every call and its output. `Ctrl+Shift+O` raises the preview limits for long outputs. A row stays where you clicked it, and the view scrolls only as far as needed to show what opened.
 
+An open row stops at 4000 lines. Click its `… (N more diff lines)` (in fullscreen mode) to see that whole diff in a window of its own, or use `/cc-tools diff`.
+
+In pi's regular mode the file names in tool rows are links. Your terminal opens them with its own key and click, such as `Command`.
+
 ![Clicking a grouped row and a thinking row to expand them](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/click-to-expand.gif)
 
-Built-in tools (`read`, `bash`, `grep`, `find`, `ls`, `edit`, `write`), MCP tools, OpenAI-style tools such as `apply_patch`, `webfetch` and `web_search`, and any custom tool all use the same row layout.
+Built-in tools (`read`, `bash`, `powershell`, `grep`, `find`, `ls`, `edit`, `write`), MCP tools, OpenAI-style tools such as `apply_patch`, `webfetch` and `web_search`, and any custom tool all use the same row layout.
 
 ## Code Mode
 
-A Code Mode script is one row: the first line of the script, what it did, and the first line it printed.
+A Code Mode script is one row: the first line of the script and what it did, or the first line it printed when it called no tool.
 
 ```
 ● Codemode const files = await tools.grep({ pattern: "TODO", path: "src" });
-  ├ Searched 1 pattern, read 2 files, ran 1 shell command · 1 failed
-  └ 2 files +2 lines (ctrl+o to toggle)
+  └ Searched 1 pattern, read 2 files, ran 1 shell command · 1 failed (ctrl+o to toggle)
 ```
 
-Expand it for the highlighted script, every call with its status and time, and the full output. Model calls show their cost.
+Open it for the highlighted script, every call with its status and time, and the full output. Model calls show their cost.
 
 ## Other packages
 
@@ -53,7 +58,7 @@ These packages' tools show their results in the row, instead of a line count:
 
 ![A two-part edit shown as a diff](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/edit-diff.png)
 
-Shell commands that only change files are drawn the same way. `sed -i`, `perl -pi`, heredocs (`cat > file <<EOF`, `tee`) and `echo … > file` show up as `Edit (sed) pyproject.toml` or `Create (heredoc) CHANGELOG.md`, with a diff of what actually changed on disk. The command runs unchanged and the model sees its normal output. Anything ambiguous, like a pipe or a variable, stays a regular bash row.
+Shell commands that only change files are drawn the same way. `sed -i`, `perl -pi`, heredocs (`cat > file <<EOF`, `tee`) and `echo … > file` show up as `Edit (sed) pyproject.toml` or `Create (heredoc) CHANGELOG.md`, with a diff of what actually changed on disk. The command runs unchanged and the model sees its normal output. Anything ambiguous, like a pipe or a variable, stays a regular bash row, and so does every command when pi runs something other than plain bash (`shellCommandPrefix`, another `shellPath`, `BASH_ENV`). When two commands change the same file at once, neither claims a diff.
 
 ![sed and heredoc commands shown as edits](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/shell-edits.png)
 
@@ -72,9 +77,9 @@ With labels on, a bash row shows what the command is for instead of the command 
 `/cc-tools intent` picks where labels come from:
 
 - `model` (default since 1.0.112): the model writes the label as an extra argument of each bash call. This adds a field to the bash tool and a line to the model's instructions. There is no extra request; the label costs a few output tokens on each call. Set `"bashIntent": "off"` (or run `/cc-tools intent off`) to go back to plain commands.
-- `local`: Apple's on-device model writes the label on your Mac, so nothing the model sees changes. It needs macOS 26 or newer on Apple silicon with Apple Intelligence turned on, and the Xcode command line tools for a one-time build of a small helper. The row shows the command until the label arrives, about 0.3 to 0.6 seconds after the command starts. Labels are cached, so a resumed session shows them without asking again.
+- `local`: Apple's on-device model writes the label on your Mac, so nothing the model sees changes. It needs macOS 26 or newer on Apple silicon with Apple Intelligence turned on, and the Xcode command line tools for a one-time build of a small helper. The row shows the command until the label arrives, about 0.3 to 0.6 seconds after the command starts. Labels are cached, so a resumed session shows them without asking again. Only sessions with a UI ask for labels: commands run by `pi -p` show as they are when you resume that session. The model sees the command, never its output; it is told not to repeat secrets, which is no guarantee, so the cache can only be read by you.
 
-The choice applies on the next start or after `/reload`, because the model mode changes the bash tool itself. Collapsed groups show only the sentence summary; expand a group to see each command's label.
+A trusted project can set its own `bashIntent`. The choice applies on the next start or after `/reload`, because the model mode changes the bash tool itself. Collapsed groups show only the sentence summary; expand a group to see each command's label.
 
 ## Thinking
 
@@ -96,7 +101,7 @@ Your previous theme is saved when the extension switches. `/cc-theme terminal of
 
 ## Subagents
 
-With [@tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents), `Agent` calls get the same treatment. Parallel agents fold into `Launching 2 agents…`, the spinner names the agent it is waiting for, and the expanded row shows each agent's tool uses, tokens, time and result. Completion notices and the Agents panel use the same dots and connectors as tool rows.
+With [`@tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents), `Agent` calls get the same treatment. Parallel agents fold into `Launching 2 agents…`, the spinner names the agent it is waiting for, and the expanded row shows each agent's tool uses, tokens, time and result. Completion notices and the Agents panel use the same dots and connectors as tool rows.
 
 ![Two agents reviewing a project](https://raw.githubusercontent.com/FammasMaz/pi-claude-code-ui/master/docs/media/subagents.gif)
 
@@ -112,35 +117,36 @@ With [@tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents), `Agen
 
 | Command | What it does |
 | --- | --- |
-| `/cc-tools` | Open the settings panel |
-| `/cc-tools status` | Print the current settings |
+| `/cc-tools` | Open the settings panel; `/cc-tools status` prints the current settings instead |
 | `/cc-tools outlines`, `transparent`, `default` | Tool row style: rules around each tool, no rules (default), or pi's own backgrounds |
 | `/cc-tools group on`, `off`, `toggle` | Fold consecutive tool calls into one row |
 | `/cc-tools thinking live`, `full`, `latest` | How finished thinking is shown |
-| `/cc-tools thinking preview 5` or `off` | In live/latest with thinking collapsed, show only the last 1–20 rendered lines while streaming. Off by default. Ctrl+T expands the full text. |
-| `/cc-tools intent off`, `model`, `local`, `status` | Where bash labels come from; applies after `/reload` |
+| `/cc-tools thinking preview 5`, `off` | While thinking streams, show only its last 1–20 lines; click it to see all of it. Applies while pi hides thinking (`Ctrl+T`) and the mode is `live` or `latest` |
 | `/cc-tools live on`, `off`, `toggle` | Show the latest output lines while a tool runs |
+| `/cc-tools intent off`, `model`, `local`, `status` | Where bash labels come from; applies after `/reload` |
 | `/cc-tools detail on`, `off`, `toggle` | Higher preview limits, same as `Ctrl+Shift+O` |
+| `/cc-tools diff` | Open the latest diff in full, over the transcript. `←` and `→` go to the other diffs, `Esc` closes it |
 | `/cc-theme terminal on`, `off`, `status` | Follow the terminal's colors, or go back to your previous theme |
 | `/cc-theme on`, `off`, `toggle`, `status` | Derive the extension's colors from the pi theme, or use a fixed Claude palette |
 | `/cc-spinner preview` | Show the theme colors available for the spinner |
 | `/cc-spinner verb <key>`, `status <key>`, `reset` | Recolor the spinner's verb or its status text |
 
-Commands that change a setting save it to the settings file, and the change applies right away.
+Commands save only the changed keys to your user settings. Visual preferences take effect in the current session. Bash label changes require `/reload` or a restart.
 
 ## Settings
 
-Settings are read from `.pi/settings.json` in the project and from the agent settings file, `$PI_CODING_AGENT_DIR/settings.json` (by default `~/.pi/agent/settings.json`). The values below are the defaults.
+Pi reads user settings from `$PI_CODING_AGENT_DIR/settings.json` (by default `~/.pi/agent/settings.json`). In trusted projects, `.pi/settings.json` overrides user settings at startup and on `/reload`, including preferences changed by commands. Untrusted project settings are ignored. Reload after editing files manually. The values below are the defaults.
 
 ```json
 {
   "toolBackground": "transparent",
   "groupToolCalls": true,
   "thinkingMode": "live",
+  "thinkingFoldPreviewLines": 0,
   "terminalTheme": true,
   "themeAdaptive": true,
   "readOutputMode": "preview",
-  "searchOutputMode": "preview",
+  "searchOutputMode": "count",
   "mcpOutputMode": "preview",
   "bashOutputMode": "opencode",
   "bashIntent": "model",
@@ -166,6 +172,7 @@ The screenshots on this page use `"toolBackground": "transparent"`.
 | `toolBackground` | `transparent` | `transparent` draws no rules, `outlines` draws a rule above and below each tool (`border` also works), `default` keeps pi's tool backgrounds |
 | `groupToolCalls` | `true` | Fold consecutive tool calls into one row |
 | `thinkingMode` | `live` | `live` collapses finished thinking to `Thought for Xs`, `full` keeps it expanded, `latest` hides it in all but the latest message |
+| `thinkingFoldPreviewLines` | `0` | Last lines of thinking to show while it streams and pi hides thinking, 1 to 20; `0` shows all of it |
 | `previewLines` | `8` | Lines in a collapsed preview |
 | `expandedPreviewMaxLines` | `4000` | Line limit when a row is expanded |
 | `extraExpandedPreviewMaxLines` | `12000` | Line limit in `Ctrl+Shift+O` mode |
@@ -173,11 +180,13 @@ The screenshots on this page use `"toolBackground": "transparent"`.
 
 ### Tool output
 
+These choose what a finished row shows until you open it. Opening a row always shows its output, whatever the mode, and a failure is always shown.
+
 | Setting | Values | Default |
 | --- | --- | --- |
-| `readOutputMode` | `hidden`, `summary`, `preview` | `preview` |
-| `searchOutputMode` | `hidden`, `count`, `preview` | `preview` |
-| `mcpOutputMode` | `hidden`, `summary`, `preview` | `preview` |
+| `readOutputMode` | `hidden`, `summary` (line count), `preview` (first lines, or the image) | `preview` |
+| `searchOutputMode` (grep, find) | `hidden`, `count`, `preview` | `count` |
+| `mcpOutputMode` | `hidden`, `summary` (line count), `preview` | `preview` |
 | `bashOutputMode` | `opencode`, `summary`, `preview` | `opencode` |
 
 | Setting | Default | Description |
@@ -187,7 +196,7 @@ The screenshots on this page use `"toolBackground": "transparent"`.
 | `bashCommandPreviewLines` | `0` | Lines of a multi-line command shown under a running or failed bash row. `Ctrl+O` always shows the whole command |
 | `liveToolPreview` | `false` | Show the latest output lines under a running tool |
 | `liveToolPreviewLines` | `5` | Lines in that live preview |
-| `diffCollapsedLines` | `24` | Diff lines shown before a diff collapses |
+| `diffCollapsedLines` | `24` | Lines shown of a closed `write` or `bash` diff; `edit` and `apply_patch` show 32, or 60 for all their changes together |
 | `diffLayout` | `auto` | `auto` uses the side-by-side layout only when it fits, `split` uses it whenever both sides fit, `unified` always stacks |
 
 ### Colors
@@ -196,7 +205,7 @@ The screenshots on this page use `"toolBackground": "transparent"`.
 | --- | --- | --- |
 | `terminalTheme` | `true` | Use pi's `system` theme, built from the terminal's palette (pi 1.4+) |
 | `themeAdaptive` | `true` | Derive diff colors, connectors and the spinner from the active pi theme. `false` keeps a fixed Claude palette |
-| `diffTheme` | unset | A Shiki theme for diff code, such as `github-dark`. Unset uses the pi theme's syntax colors |
+| `diffTheme` | unset | A [Shiki theme](https://shiki.style/themes) for diff code, such as `github-dark`, or one of the presets `default`, `midnight` and `neon`, which color the rows. Unset uses the pi theme's syntax colors |
 | `diffColors` | unset | Override individual diff colors |
 | `spinnerVerbColor` | `borderAccent` | Theme color of the spinner's verb |
 | `spinnerStatusColor` | `muted` | Theme color of the spinner's status text |
@@ -215,9 +224,9 @@ pi before 1.4 does not expose concrete theme colors. There, diffs fall back to `
 
 ## Notes
 
-On pi versions with `registerToolRenderer` (1.0.1+), the extension styles `read`, `grep`, `find` and `ls` without enabling or executing them. Pi or another extension supplies the tools. To add search and listing to pi's defaults, use `"defaultTools": ["+grep", "+find", "+ls"]` in `settings.json`. If you already have a tool list, add only the names you want to that list instead of replacing it.
+The extension draws tool rows through pi's `registerToolRenderer`. Tools from other extensions keep running as registered; one that draws its call, its result and its own frame keeps its look.
 
-Older pi versions still use the seven tool overrides. The extension continues to enhance `bash`, `edit` and `write` and patch container rendering for grouping and third-party tools.
+Which tools are on is up to pi, which starts with `read`, `bash`, `edit` and `write`. To add search and listing, use `"defaultTools": ["+grep", "+find", "+ls"]` in `settings.json`. If you already have a tool list, add only the names you want to that list instead of replacing it.
 
 ## Credits
 
