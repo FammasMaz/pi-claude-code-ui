@@ -3,6 +3,19 @@
 > [!IMPORTANT]
 > **1.0.69 — package rename (permanent).** Canonical npm name is now [`pi-claude-code-ui`](https://www.npmjs.com/package/pi-claude-code-ui). `pi-claude-style-tools` is legacy and will not receive further releases. Install with `pi install npm:pi-claude-code-ui` or `npm i pi-claude-code-ui`.
 
+## 1.0.119 — unreleased
+
+All of these were reported by [@Jerry2003sky](https://github.com/Jerry2003sky) in #55.
+
+### Fixed
+
+- **Pi no longer exits when two calls in a row have a path, pattern or command that is not text**, such as `grep` with the pattern `123`. Sessions that could not be opened again because of it open now.
+- **Files and tool output can no longer send commands to the terminal.** An opened row could set the clipboard or clear the screen. Colors in the output stay.
+- **`shellCommandPrefix` and `shellPath` from your pi settings now apply to bash.** They were ignored.
+- **Rewriting a large file no longer holds up pi.** Replacing 20,000 lines took over a minute.
+- A running Code Mode row no longer loses a line between two calls.
+- `readOutputMode` and `searchOutputMode` work as documented, and `diffTheme` takes a Shiki theme. All three were ignored. The defaults look the same as before.
+
 ## 1.0.118 — 2026-12-22
 
 ### Added

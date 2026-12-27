@@ -180,6 +180,8 @@ The screenshots on this page use `"toolBackground": "transparent"`.
 | `mcpOutputMode` | `hidden`, `summary`, `preview` | `preview` |
 | `bashOutputMode` | `opencode`, `summary`, `preview` | `opencode` |
 
+For `read`, searches (`grep`, `find`, `ls`) and MCP tools, `preview` shows one line that opens to the output, `summary` or `count` only that line, and `hidden` nothing. An error from `read` or a search always shows.
+
 | Setting | Default | Description |
 | --- | --- | --- |
 | `bashIntent` | `model` (since 1.0.112) | Labels on bash rows in place of the command. `model` (the model writes them; changes the bash tool and its instructions), `local` (Apple's on-device model writes them on this Mac), or `off` for plain commands as before 1.0.112. `true` means `model`. Applies on the next start or `/reload` |

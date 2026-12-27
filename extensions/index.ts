@@ -1,9 +1,11 @@
 import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { readFile as readFileAsync } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, extname, relative, resolve } from "node:path";
 
 import type {
 	BashToolDetails,
+	BashToolOptions,
 	EditToolDetails,
 	ExtensionAPI,
 	FindToolDetails,
@@ -985,8 +987,8 @@ function getToolArgSummary(tool: any): string {
 		return value;
 	}
 	if (name === "bash") return cachedBashPresentation(args.command ?? "").headline;
-	if (name === "grep") return `"${summarizeText(args.pattern ?? "", 40)}"${args.path ? ` in ${args.path}` : ""}`;
-	if (name === "find") return `"${summarizeText(args.pattern ?? "", 40)}"${args.path ? ` in ${args.path}` : ""}`;
+	if (name === "grep") return `"${summarizeText(args.pattern ?? "", 40)}"${args.path ? ` in ${argText(args.path)}` : ""}`;
+	if (name === "find") return `"${summarizeText(args.pattern ?? "", 40)}"${args.path ? ` in ${argText(args.path)}` : ""}`;
 	if (name === "ls") return shortPath(process.cwd(), args.path ?? ".");
 	if (parseNamespacedMcpToolName(name)) return summarizeDirectMcpArgs(args);
 	if (name === "codemode") return summarizeText(codemodeHeadline(args), 72);
@@ -1143,7 +1145,8 @@ const BASH_PARSE_CACHE_LIMIT = 256;
 const BASH_PRESENTATION_CACHE = new Map<string, BashCommandPresentation>();
 const BASH_FILE_EDIT_CACHE = new Map<string, BashFileEdit | null>();
 
-function cachedBashPresentation(command: string): BashCommandPresentation {
+function cachedBashPresentation(value: unknown): BashCommandPresentation {
+	const command = argText(value);
 	const hit = BASH_PRESENTATION_CACHE.get(command);
 	if (hit) return hit;
 	const presentation = buildBashCommandPresentation(command);
@@ -1872,8 +1875,26 @@ function patchGlobalToolBorders(): void {
 	proto[PATCH_FLAG] = true;
 }
 
-function summarizeText(text: string, max = 60): string {
-	const oneLine = text.replace(/\n/g, " ").trim();
+const CONTROL_TEXT_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+
+/** Text from a file, tool or model without the control sequences a terminal would act on. Colors stay. */
+function cleanDisplayText(text: string): string {
+	if (!CONTROL_TEXT_RE.test(text)) return text;
+	return text
+		.replace(/(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)/g, "")
+		.replace(/\x9b[0-?]*[ -/]*[@-~]?/g, "")
+		.replace(/\x1b(?!\[[\d;:]*m)(?:\[[0-?]*[ -/]*[@-~]?|[ -/]*[0-~]?)/g, "")
+		.replace(/[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f-\x9f]/g, "");
+}
+
+/** A tool argument as text to show. Models also send numbers, lists and objects where text belongs. */
+function argText(value: unknown): string {
+	if (value === undefined || value === null) return "";
+	return cleanDisplayText(typeof value === "string" ? value : JSON.stringify(value) ?? "");
+}
+
+function summarizeText(text: unknown, max = 60): string {
+	const oneLine = argText(text).replace(/\n/g, " ").trim();
 	if (oneLine.length <= max) return oneLine;
 	return `${oneLine.slice(0, Math.max(0, max - 3))}...`;
 }
@@ -2781,7 +2802,7 @@ function sanitizeToolResultForDisplay(result: any): any {
 	let changed = false;
 	const content = result.content.map((block: any) => {
 		if (block && typeof block.text === "string") {
-			const stripped = stripTransientMagicContextTags(block.text);
+			const stripped = cleanDisplayText(stripTransientMagicContextTags(block.text));
 			if (stripped !== block.text) {
 				changed = true;
 				return { ...block, text: stripped };
@@ -4276,7 +4297,8 @@ function patchToolExecutionRenderers(): void {
 	proto[TOOL_EXECUTION_PATCH_FLAG] = true;
 }
 
-function shortPath(cwd: string, filePath: string): string {
+function shortPath(cwd: string, value: unknown): string {
+	const filePath = argText(value);
 	if (!filePath) return "";
 	const rel = relative(cwd, filePath);
 	if (!rel.startsWith("..") && !rel.startsWith("/")) return rel || ".";
@@ -4297,7 +4319,7 @@ function toolHeader(tool: string, summary: string, theme: Theme, prefix = "", tr
 	applyThemePaletteIfNeeded(theme);
 	const label = theme.fg("toolTitle", theme.bold(tool));
 	const body = summary
-		? `${label} ${WRAP_MARK}${theme.fg(summaryColor, summary)}`
+		? `${label} ${WRAP_MARK}${theme.fg(summaryColor, cleanDisplayText(summary))}`
 		: label;
 	return trailing ? `${prefix}${body}${trailing}` : `${prefix}${body}`;
 }
@@ -5112,6 +5134,15 @@ function expandedPreviewLimit(): number {
 function bashCollapsedLimit(): number {
 	const value = readSettings().bashCollapsedLines;
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 10;
+}
+
+/** As `mcpOutputMode`: `hidden` draws no result, the middle mode one line that does not open. */
+function readOutputMode(): "hidden" | "summary" | "preview" {
+	return getMode(readSettings().readOutputMode, ["hidden", "summary", "preview"] as const, "preview");
+}
+
+function searchOutputMode(): "hidden" | "count" | "preview" {
+	return getMode(readSettings().searchOutputMode, ["hidden", "count", "preview"] as const, "preview");
 }
 
 function bashOutputMode(): "opencode" | "summary" | "preview" {
@@ -6052,7 +6083,7 @@ function applyDiffPalette(): void {
 		FG_SAFE_MUTED = v;
 	});
 
-	const shiki = overrides.shikiTheme ?? preset?.shikiTheme;
+	const shiki = overrides.shikiTheme ?? (preset ? preset.shikiTheme : config.diffTheme);
 	if (shiki) DIFF_THEME = shiki as BundledTheme;
 
 	DIVIDER = `${FG_RULE}│${D_RST}`;
@@ -6466,10 +6497,9 @@ function touchCache(key: string, value: string[]): string[] {
 	return value;
 }
 
-async function hlBlock(code: string, language: BundledLanguage | undefined): Promise<string[]> {
+async function hlBlock(code: string, language: BundledLanguage | undefined, diffTheme = DIFF_THEME): Promise<string[]> {
 	if (!code) return [""];
 	if (!language || code.length > MAX_HL_CHARS) return code.split("\n");
-	const diffTheme = DIFF_THEME;
 	const key = `${diffThemeName(diffTheme)}\0${language}\0${code}`;
 	const hit = hlCache.get(key);
 	if (hit) return touchCache(key, hit);
@@ -6481,6 +6511,8 @@ async function hlBlock(code: string, language: BundledLanguage | undefined): Pro
 		const out = (ansi.endsWith("\n") ? ansi.slice(0, -1) : ansi).split("\n");
 		return touchCache(key, out);
 	} catch {
+		// Such as a `diffTheme` Shiki does not have.
+		if (typeof diffTheme === "string" && diffTheme !== "github-dark") return hlBlock(code, language, "github-dark");
 		return code.split("\n");
 	}
 }
@@ -6499,8 +6531,65 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, mapItem: (ite
 	return results;
 }
 
+// Comparing takes time in the square of the lines changed: 5,000 replaced lines held up pi for seconds.
+const MAX_DIFF_EDITS = 1_000;
+
+/**
+ * A rewrite too large to compare whole. A line the other side lacks can never match, so only the
+ * lines both have are compared; if those differ too much as well, only the common start and end match.
+ */
+function parseRewrite(oldContent: string, newContent: string, ctxLines: number): ParsedDiff {
+	const split = (text: string) => (text ? text.replace(/\n$/, "").split("\n") : []);
+	const before = split(oldContent), after = split(newContent);
+	const inBefore = new Set(before), inAfter = new Set(after);
+	const shared = (lines: string[], other: Set<string>) => lines.flatMap((line, index) => (other.has(line) ? [index] : []));
+	const oldShared = shared(before, inAfter), newShared = shared(after, inBefore);
+	const matches: Array<[number, number]> = [];
+	const parts = Diff.diffArrays(oldShared.map((i) => before[i]), newShared.map((i) => after[i]), { maxEditLength: MAX_DIFF_EDITS });
+	if (parts) {
+		let i = 0, j = 0;
+		for (const part of parts) {
+			if (part.removed) i += part.value.length;
+			else if (part.added) j += part.value.length;
+			else for (let n = 0; n < part.value.length; n++) matches.push([oldShared[i++], newShared[j++]]);
+		}
+	} else {
+		const most = Math.min(before.length, after.length);
+		let start = 0, end = 0;
+		while (start < most && before[start] === after[start]) matches.push([start, start++]);
+		while (end < most - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+		for (; end > 0; end--) matches.push([before.length - end, after.length - end]);
+	}
+
+	const lines: DiffLine[] = [];
+	let same: DiffLine[] = [];
+	let oldAt = 0, newAt = 0, added = 0, removed = 0;
+	const flushSame = (last: boolean) => {
+		const head = lines.length > 0 ? ctxLines : 0, tail = last ? 0 : ctxLines;
+		const hidden = same.length - head - tail;
+		if (hidden <= 0) lines.push(...same.slice(0, last ? head : undefined));
+		else {
+			lines.push(...same.slice(0, head));
+			if (head && tail) lines.push({ type: "sep", oldNum: null, newNum: hidden, content: "" });
+			lines.push(...same.slice(same.length - tail));
+		}
+		same = [];
+	};
+	for (const [oldMatch, newMatch] of [...matches, [before.length, after.length]]) {
+		if (oldAt < oldMatch || newAt < newMatch) flushSame(false);
+		for (; oldAt < oldMatch; removed++) lines.push({ type: "del", oldNum: oldAt + 1, newNum: null, content: before[oldAt++] });
+		for (; newAt < newMatch; added++) lines.push({ type: "add", oldNum: null, newNum: newAt + 1, content: after[newAt++] });
+		if (oldAt < before.length && newAt < after.length) same.push({ type: "ctx", oldNum: oldAt + 1, newNum: newAt + 1, content: before[oldAt] });
+		oldAt++;
+		newAt++;
+	}
+	flushSame(true);
+	return { lines, added, removed, chars: oldContent.length + newContent.length };
+}
+
 function parseDiff(oldContent: string, newContent: string, ctxLines = 3): ParsedDiff {
-	const patch = Diff.structuredPatch("", "", oldContent, newContent, "", "", { context: ctxLines });
+	const patch = Diff.structuredPatch("", "", oldContent, newContent, "", "", { context: ctxLines, maxEditLength: MAX_DIFF_EDITS });
+	if (!patch) return parseRewrite(oldContent, newContent, ctxLines);
 	const lines: DiffLine[] = [];
 	let added = 0;
 	let removed = 0;
@@ -6541,6 +6630,12 @@ function getCachedParsedDiff(ctx: any, key: string, oldContent: string, newConte
 		ctx.state._parsedDiff = diff;
 	}
 	return diff;
+}
+
+/** The diff with its lines cleaned for the terminal. Rows saved by earlier versions hold them as they were. */
+function displayDiff(diff: ParsedDiff): ParsedDiff {
+	if (!diff.lines.some((line) => CONTROL_TEXT_RE.test(line.content))) return diff;
+	return { ...diff, lines: diff.lines.map((line) => ({ ...line, content: cleanDisplayText(line.content) })) };
 }
 
 function wordDiffAnalysis(
@@ -6625,6 +6720,7 @@ async function renderUnified(
 	dc: DiffColors = DEFAULT_DIFF_COLORS,
 	width = termW(),
 ): Promise<string> {
+	diff = displayDiff(diff);
 	if (!diff.lines.length) return "";
 	const vis = diff.lines.slice(0, max);
 	const tw = width;
@@ -6723,6 +6819,7 @@ async function renderSplit(
 	dc: DiffColors = DEFAULT_DIFF_COLORS,
 	width = termW(),
 ): Promise<string> {
+	diff = displayDiff(diff);
 	const tw = width;
 	if (!shouldUseSplit(diff, tw, max)) return renderUnified(diff, language, max, dc, width);
 	if (!diff.lines.length) return "";
@@ -7515,7 +7612,7 @@ function renderCodemodeCall(args: any, theme: Theme, ctx: any): Text {
 	syncToolCallStatus(ctx);
 	syncBashDuration(ctx);
 	const summary = stableCallSummary(ctx, "_callSummary", () => summarizeText(codemodeHeadline(args), 100));
-	const code = ctx.expanded === true ? codemodeSource(args) : "";
+	const code = ctx.expanded === true ? cleanDisplayText(codemodeSource(args)) : "";
 	const lines = code ? highlightedScript(code, ctx) : [];
 	const header = toolHeader("Codemode", code ? lineCountLabel(lines.length) : summary, theme, toolStatusDot(ctx, theme), bashHeaderTrailing(ctx, theme), code ? "text" : "accent")
 		.replace(WRAP_MARK, CLIP_MARK);
@@ -7544,7 +7641,9 @@ function renderCodemodeResult(result: any, expanded: boolean, isPartial: boolean
 	if (isPartial) {
 		syncToolCallStatus(ctx);
 		if (ctx?.state?._toolStatus === "pending") setupBlinkTimer(ctx);
-		const shown = expanded ? calls : liveToolPreviewEnabled() ? calls.slice(-liveToolPreviewLimit()) : calls.filter((call) => call.status === "running").slice(-1);
+		// Between two calls the last one stays, so the row keeps its height.
+		const running = calls.filter((call) => call.status === "running");
+		const shown = expanded ? calls : liveToolPreviewEnabled() ? calls.slice(-liveToolPreviewLimit()) : (running.length > 0 ? running : calls).slice(-1);
 		return makeText(ctx.lastComponent, branchTree(shown.map((call) => formatCodemodeCall(call, expanded, theme)), theme));
 	}
 	clearBlinkTimer(ctx);
@@ -9278,7 +9377,9 @@ export default function (pi: ExtensionAPI) {
 			}
 			clearBlinkTimer(ctx);
 			setToolStatus(ctx, ctx.isError ? "error" : "success");
-			if (getFirstImageBlock(result)) return renderReadImageResult(result, expanded, theme, ctx);
+			const mode = readOutputMode();
+			if (mode === "hidden" && !ctx.isError) return makeText(ctx.lastComponent, "");
+			if (getFirstImageBlock(result)) return renderReadImageResult(result, expanded && mode === "preview", theme, ctx);
 			const details = result.details as ReadToolDetails | undefined;
 			const content = result.content.find((block: any) => block?.type === "text");
 			if (content?.type !== "text") return makeText(ctx.lastComponent, withBranch(theme.fg("error", "No text content"), theme));
@@ -9290,6 +9391,7 @@ export default function (pi: ExtensionAPI) {
 			const lines = content.text.split("\n");
 			let text = theme.fg("muted", `${lines.length} lines loaded`);
 			if (details?.truncation?.truncated) text += theme.fg("warning", " (truncated)");
+			if (mode === "summary") return makeText(ctx.lastComponent, withBranch(text, theme));
 			if (!expanded) return makeText(ctx.lastComponent, withBranch(`${text}${toolOutputDetailHint(theme, expanded)}`, theme));
 			text += `\n${buildPreviewText(lines, false, theme, previewLimit(), lines.length, (line) => theme.fg("dim", line || " "))}`;
 			return makeText(ctx.lastComponent, withBranch(text, theme));
@@ -9330,6 +9432,18 @@ export default function (pi: ExtensionAPI) {
 		} catch { /* session ended */ }
 	};
 	const bashTool = createBashTool(cwd);
+	/** Pi's shell settings. Never from readSettings(): a project pi does not trust must not choose what runs. */
+	const shellOptions = (): BashToolOptions => {
+		let settings: any;
+		try {
+			settings = (pi as any).getSettings();
+		} catch {
+			// Before pi 1.0.1.
+			try { settings = JSON.parse(readFileSync(getUserSettingsPath(), "utf8")); } catch { /* no settings */ }
+		}
+		const { shellCommandPrefix: commandPrefix, shellPath } = settings ?? {};
+		return { commandPrefix, shellPath: typeof shellPath === "string" ? shellPath.replace(/^~(?=[\\/])/, homedir()) : undefined };
+	};
 	const bashPrompt = promptMetadata(createBashToolDefinition(cwd));
 	// Read once per load: "model" changes the bash tool and the model's instructions, which are
 	// fixed when the tool registers, so every mode switch applies on the next start or /reload.
@@ -9387,7 +9501,7 @@ export default function (pi: ExtensionAPI) {
 			if (bashIntentMode === "local" && typeof bashParams.command === "string") requestLocalIntent(bashParams.command);
 			const before = fileEdit ? snapshotBashFileEdit(cwd, fileEdit) : undefined;
 			// Pi's typings lag its runtime, which builds PI_* env vars and cwd from ctx; forward ctx anyway.
-			const result = await (bashTool.execute as (...args: unknown[]) => ReturnType<typeof bashTool.execute>)(toolCallId, bashParams, signal, onUpdate, ctx);
+			const result = await (createBashTool(cwd, shellOptions()).execute as (...args: unknown[]) => ReturnType<typeof bashTool.execute>)(toolCallId, bashParams, signal, onUpdate, ctx);
 			if (fileEdit && before) {
 				const details = result.details && typeof result.details === "object" ? result.details : {};
 				(result as any).details = { ...details, fileEdits: collectBashFileEdits(cwd, fileEdit, before) };
@@ -9414,7 +9528,7 @@ export default function (pi: ExtensionAPI) {
 			// While the arguments still stream every delta is a new command string; cache only settled ones.
 			const presentation = ctx.argsComplete === true || ctx.executionStarted === true
 				? cachedBashPresentation(command)
-				: buildBashCommandPresentation(command);
+				: buildBashCommandPresentation(cleanDisplayText(command));
 			const summary = stableCallSummary(ctx, "_bashHeadline", () => presentation.headline);
 			const rtkBadge = rewrite ? theme.fg("muted", " (RTK)") : "";
 			const status = ctx?.state?._toolStatus;
@@ -9506,9 +9620,9 @@ export default function (pi: ExtensionAPI) {
 		renderCall(args, theme, ctx) {
 			syncToolCallStatus(ctx);
 			const summary = stableCallSummary(ctx, "_callSummary", () => {
-				if (typeof args.pattern !== "string") return "";
+				if (args.pattern == null) return "";
 				let value = `\"${summarizeText(args.pattern, 40)}\"`;
-				if (args.path) value += ` in ${args.path}`;
+				if (args.path) value += ` in ${argText(args.path)}`;
 				return value;
 			});
 			return makeText(
@@ -9522,6 +9636,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			clearBlinkTimer(ctx);
 			setToolStatus(ctx, ctx.isError ? "error" : "success");
+			const mode = searchOutputMode();
+			if (mode === "hidden" && !ctx.isError) return makeText(ctx.lastComponent, "");
 			const details = result.details as GrepToolDetails | undefined;
 			const matches = (result.content[0]?.type === "text" ? result.content[0].text : "")
 				.split("\n")
@@ -9529,6 +9645,7 @@ export default function (pi: ExtensionAPI) {
 			if (matches.length === 0) return makeText(ctx.lastComponent, withBranch(theme.fg("muted", "no matches"), theme));
 			let text = theme.fg("muted", `${matches.length} matches`);
 			if (details?.truncation?.truncated) text += theme.fg("warning", " (truncated)");
+			if (mode === "count") return makeText(ctx.lastComponent, withBranch(text, theme));
 			if (!expanded) return makeText(ctx.lastComponent, withBranch(`${text}${toolOutputDetailHint(theme, expanded)}`, theme));
 			text += `\n${buildPreviewText(matches, false, theme, previewLimit(), matches.length, (line) => theme.fg("dim", line))}`;
 			return makeText(ctx.lastComponent, withBranch(text, theme));
@@ -9539,9 +9656,9 @@ export default function (pi: ExtensionAPI) {
 		renderCall(args, theme, ctx) {
 			syncToolCallStatus(ctx);
 			const summary = stableCallSummary(ctx, "_callSummary", () => {
-				if (typeof args.pattern !== "string") return "";
+				if (args.pattern == null) return "";
 				let value = `\"${summarizeText(args.pattern, 40)}\"`;
-				if (args.path) value += ` in ${args.path}`;
+				if (args.path) value += ` in ${argText(args.path)}`;
 				return value;
 			});
 			return makeText(
@@ -9555,11 +9672,14 @@ export default function (pi: ExtensionAPI) {
 			}
 			clearBlinkTimer(ctx);
 			setToolStatus(ctx, ctx.isError ? "error" : "success");
+			const mode = searchOutputMode();
+			if (mode === "hidden" && !ctx.isError) return makeText(ctx.lastComponent, "");
 			const items = (result.content[0]?.type === "text" ? result.content[0].text : "")
 				.split("\n")
 				.filter((line) => line.trim().length > 0);
 			if (items.length === 0) return makeText(ctx.lastComponent, withBranch(theme.fg("muted", "no files found"), theme));
 			let text = theme.fg("muted", `${items.length} files`);
+			if (mode === "count") return makeText(ctx.lastComponent, withBranch(text, theme));
 			if (!expanded) return makeText(ctx.lastComponent, withBranch(`${text}${toolOutputDetailHint(theme, expanded)}`, theme));
 			// Expanded: grouped find results with icons
 			const maxShow = previewLimit();
@@ -9594,11 +9714,14 @@ export default function (pi: ExtensionAPI) {
 			}
 			clearBlinkTimer(ctx);
 			setToolStatus(ctx, ctx.isError ? "error" : "success");
+			const mode = searchOutputMode();
+			if (mode === "hidden" && !ctx.isError) return makeText(ctx.lastComponent, "");
 			const items = (result.content[0]?.type === "text" ? result.content[0].text : "")
 				.split("\n")
 				.filter((line) => line.trim().length > 0);
 			if (items.length === 0) return makeText(ctx.lastComponent, withBranch(theme.fg("muted", "empty directory"), theme));
 			let text = theme.fg("muted", `${items.length} entries`);
+			if (mode === "count") return makeText(ctx.lastComponent, withBranch(text, theme));
 			if (!expanded) return makeText(ctx.lastComponent, withBranch(`${text}${toolOutputDetailHint(theme, expanded)}`, theme));
 			// Expanded: tree-view with icons
 			const maxShow = previewLimit();

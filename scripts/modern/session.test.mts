@@ -170,3 +170,11 @@ test("Bash retains the native Code Mode schema and structured results", async ()
 		}
 	});
 });
+
+test("Bash takes shellCommandPrefix from pi's settings, as pi's own does", async () => {
+	const run = session => session.getToolDefinition("bash").execute("call", { command: 'echo "[$FOO]"' }, undefined, undefined, { cwd, sessionManager: session.sessionManager, model: session.model, thinkingLevel: session.thinkingLevel });
+	for (const paths of [[], [extensionPath]]) {
+		const result = await inSession(paths, { settings: { shellCommandPrefix: "export FOO=prefix" } }, run);
+		assert.equal(result.content[0].text.trim(), "[prefix]");
+	}
+});
