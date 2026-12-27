@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **1.0.69 — package rename (permanent).** Canonical npm name is now [`pi-claude-code-ui`](https://www.npmjs.com/package/pi-claude-code-ui). `pi-claude-style-tools` is legacy and will not receive further releases. Install with `pi install npm:pi-claude-code-ui` or `npm i pi-claude-code-ui`.
 
-## 1.0.119 — unreleased
+## 1.0.119 — 2026-12-28
 
 All of these were reported by [@Jerry2003sky](https://github.com/Jerry2003sky) in #55.
 
