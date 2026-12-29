@@ -3,10 +3,12 @@
 > [!IMPORTANT]
 > **1.0.69 — package rename (permanent).** Canonical npm name is now [`pi-claude-code-ui`](https://www.npmjs.com/package/pi-claude-code-ui). `pi-claude-style-tools` is legacy and will not receive further releases. Install with `pi install npm:pi-claude-code-ui` or `npm i pi-claude-code-ui`.
 
-## Unreleased
+## 1.1.0 — 2026-12-29
 
 > [!WARNING]
 > **Needs pi 1.0.1 or newer.** On an older pi the extension says so and turns itself off.
+
+Pi now runs all of its built-in tools itself, and this extension only draws them. Proposed and written by [@Jerry2003sky](https://github.com/Jerry2003sky) in #55 and #56.
 
 ### Added
 
