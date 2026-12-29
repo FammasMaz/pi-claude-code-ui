@@ -3,6 +3,12 @@
 > [!IMPORTANT]
 > **1.0.69 — package rename (permanent).** Canonical npm name is now [`pi-claude-code-ui`](https://www.npmjs.com/package/pi-claude-code-ui). `pi-claude-style-tools` is legacy and will not receive further releases. Install with `pi install npm:pi-claude-code-ui` or `npm i pi-claude-code-ui`.
 
+## 1.1.1 — 2026-12-29
+
+### Fixed
+
+- **Failed MCP calls show their error in `hidden` mode too**, and in `summary` mode a multi-line error now opens, as `read` and search errors do. By [@Jerry2003sky](https://github.com/Jerry2003sky) in #57.
+
 ## 1.1.0 — 2026-12-29
 
 > [!WARNING]
@@ -20,7 +26,6 @@ Pi now runs all of its built-in tools itself, and this extension only draws them
 
 - **An opened row shows up to `expandedPreviewMaxLines` lines**, not the collapsed preview's eight.
 - **Images in `read` and MCP rows only show when opened in `preview` mode**, keeping collapsed rows to one line and removing terminal image components when closed.
-- **Failed MCP calls show their error in `hidden` mode too**, and in `summary` mode a multi-line error now opens, as `read` and search errors do.
 - **Reading a `SKILL.md` file stays a single `[skill] <name>` row until opened** in `preview` mode.
 - **A closed Codemode row that called tools no longer shows the first line it printed**, which mostly repeats what those tools returned. When the script failed it shows why.
 - **No built-in tool is registered again.** Pi runs all of them, with the parameters and instructions of the version you have, and the extension draws them. The model gets the results pi returns; what a row needs besides, such as a diff, is saved in their `details`. This is what `read`, `grep`, `find` and `ls` have done since 1.0.116.
