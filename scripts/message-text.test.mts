@@ -40,6 +40,16 @@ test("what a model writes gives no orders to the terminal", () => {
 	}
 });
 
+test("no Magic Context tag shows in an answer or in thinking, wherever a model puts it", () => {
+	const source = "§1§ one §2§ two\n\n- §3§ three\n\n## §4§ four\n\n**§5§ five**\n\n| a |\n|---|\n| §6§ six |\n\nseven §7§\n\nin § 8 and `§x§`";
+	for (const block of [text(source), thinking(source)]) {
+		const drawn = plain(drawnAt([block], 60));
+		assert.doesNotMatch(drawn, /§\d+§/, block.type);
+		assert.match(drawn, /one two[^]*three[^]*four[^]*five[^]*six[^]*seven[^]*in § 8 and `?§x§/, block.type);
+		assert.equal(block.type === "text" ? (block as any).text : (block as any).thinking, source, "only the drawn copy changes");
+	}
+});
+
 test("code in a box and a formula keep every character at any width", () => {
 	const code = "const total = first + second;", squash = (value: string) => value.replace(/[\s│╭╮╰╯·●]/g, "");
 	for (let width = 12; width < 44; width++) {

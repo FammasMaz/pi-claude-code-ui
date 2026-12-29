@@ -1,6 +1,6 @@
 import { Markdown, visibleWidth } from "@earendil-works/pi-tui";
 
-import { brightenRenderedLine, clampLineWidth, copySkip, cutToWidth, FENCE_MARK, isBlankLine, normalizeLeadingCheckGlyph, RESET, stripAnsi, stripTransientMagicContextTags } from "./ansi";
+import { brightenRenderedLine, clampLineWidth, copySkip, cutToWidth, FENCE_MARK, isBlankLine, normalizeLeadingCheckGlyph, RESET, stripAnsi, stripAllMagicContextTags } from "./ansi";
 import { buildParagraphSegments, renderMathBlock, type MarkdownOptions, type MarkdownThemeLike, type ParagraphSegment } from "./math";
 import { palette } from "./palette";
 import { CachedText, isCodeBoxChromeLine, boxCodeBlocks, type LineCache } from "./text";
@@ -53,11 +53,11 @@ export class DottedParagraph extends CachedText {
 		this.markdownTheme = paragraphTheme(copySafeMarkdownTheme(markdownTheme));
 		this.options = options;
 		this.cache = cache;
-		this.segments = buildParagraphSegments(stripTransientMagicContextTags(text), this.markdownTheme, options);
+		this.segments = buildParagraphSegments(stripAllMagicContextTags(text), this.markdownTheme, options);
 	}
 
 	setText(text: string): void {
-		this.segments = buildParagraphSegments(stripTransientMagicContextTags(text), this.markdownTheme, this.options, this.segments);
+		this.segments = buildParagraphSegments(stripAllMagicContextTags(text), this.markdownTheme, this.options, this.segments);
 		super.invalidate();
 	}
 
@@ -103,14 +103,14 @@ export class ThinkingParagraph extends CachedText {
 	constructor(text: string, run: number, markdownTheme: MarkdownThemeLike, options?: MarkdownOptions, cache?: LineCache) {
 		super();
 		this.run = run;
-		this.text = prefixThinkingLine(stripTransientMagicContextTags(text));
+		this.text = prefixThinkingLine(stripAllMagicContextTags(text));
 		this.markdownTheme = markdownTheme;
 		this.options = options;
 		this.cache = cache;
 	}
 
 	setText(text: string): void {
-		this.text = prefixThinkingLine(stripTransientMagicContextTags(text));
+		this.text = prefixThinkingLine(stripAllMagicContextTags(text));
 		this.markdown?.setText(this.text);
 		super.invalidate();
 	}

@@ -293,6 +293,11 @@ export function stripTransientMagicContextTags(text: string): string {
 	return text.includes("§") ? text.replace(MAGIC_CONTEXT_TAG_LINE_PREFIX, "$1") : text;
 }
 
+/** For answers and thinking, where a model that copies the tags may put them anywhere. Tool rows keep those inside a line: `ctx_reduce` names them. */
+export function stripAllMagicContextTags(text: string): string {
+	return text.includes("§") ? stripTransientMagicContextTags(text).replace(/§\d+§[ \t]*/g, "") : text;
+}
+
 /** The result without these tags, or the same object if it has none. */
 export function sanitizeToolResultForDisplay(result: any): any {
 	if (!Array.isArray(result?.content)) return result;

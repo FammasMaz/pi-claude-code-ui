@@ -69,7 +69,7 @@
 - **Colors of a tool's output survive the removal of its backgrounds.** A 256-color or RGB code with a `4x` number in it used to come out broken.
 - Every line of an agent's error is red, not only the first. The notice of a background agent that failed is red too, and that of one you stopped uses a muted dot instead of red or green.
 - **A change of theme recolors everything on screen**: messages in a chat without tool rows, too, groups that were not drawn yet, and any color that a theme file changes under the same name.
-- **Text such as `§1§` is no longer cut out of what you read.** Only the tag Magic Context puts at the start of a line is hidden, so `ctx_reduce` rows name the tags they dropped again.
+- **Tool rows keep a `§1§` inside a line**, so `ctx_reduce` rows name the tags they dropped again. Only the tag Magic Context puts at the start of a line is hidden there. Answers and thinking hide every tag, as before.
 - **Icons of terminal fonts in output and file names stay as they are.** A few of them (`U+E000` to `U+E003`) were lost or moved to the start of the line.
 - `/cc-theme on` and `off` recolor the rows already on screen, and `/cc-tools default`, `transparent` and `outlines` the background of diffs.
 - While a message streams, each of its thinking blocks opens and closes on its own.

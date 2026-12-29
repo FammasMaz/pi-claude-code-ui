@@ -4,7 +4,7 @@ import type { MessageRenderers } from "../host/message-render";
 import { formatSubagentNotification, frameToolLikeLines, isSubagentNotificationMessage, renderSubagentNotificationLines } from "./agents";
 import {
 	clampLineWidth, copySkip, normalizeLeadingCheckGlyph, onBackground, stripBackgroundAnsi, stripOsc133Zones,
-	stripTransientMagicContextTags, TRANSPARENT_BG, trimAnsiRight, withoutControls,
+	stripAllMagicContextTags, TRANSPARENT_BG, trimAnsiRight, withoutControls,
 } from "./ansi";
 import { isMarkdownComponent, isSpacerComponent, isTextComponent } from "./components";
 import { copySafeMarkdownTheme, DottedParagraph, ThinkingParagraph } from "./markdown";
@@ -55,7 +55,7 @@ export const renderCustomMessage: MessageRenderers["custom"] = function (origina
 			visitMarkdownDescendants(this, (md) => {
 				const text = (md as any).text;
 				if (typeof text !== "string") return;
-				const stripped = stripTransientMagicContextTags(text);
+				const stripped = stripAllMagicContextTags(text);
 				if (stripped === text) return;
 				changed.set(md, text);
 				(md as any).text = stripped;
@@ -136,7 +136,7 @@ export const renderUserMessage: MessageRenderers["user"] = function (original, w
 		const safeWidth = Math.max(1, width);
 		try {
 			md.paddingX = Math.max(paddingX, USER_MESSAGE_PAD);
-			md.text = withoutControls(stripTransientMagicContextTags(text));
+			md.text = withoutControls(stripAllMagicContextTags(text));
 			md.theme = copySafeMarkdownTheme(theme);
 			md.defaultTextStyle = { ...defaultTextStyle, bgColor: undefined };
 			child.invalidate();
