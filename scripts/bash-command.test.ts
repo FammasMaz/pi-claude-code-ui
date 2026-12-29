@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
 
-import {
+import "./ts-resolve-loader.mjs";
+register("./ts-resolve-loader.mjs", import.meta.url);
+
+const {
 	buildBashCommandPresentation,
 	buildBashPreview,
 	describeBashSource,
-	formatBashDuration,
-	getLastBashOutputLine,
-} from "../extensions/bash-command.ts";
+} = await import("../extensions/presentation/tools/bash-command.ts");
+const { formatCallDuration } = await import("../extensions/shared/duration.ts");
 
 test("headlines a script by its first operative line", () => {
 	const presentation = buildBashCommandPresentation(`set -euo pipefail
@@ -37,22 +40,10 @@ test("describes visible source without repeating its headline", () => {
 });
 
 test("formats live and completed durations compactly", () => {
-	assert.equal(formatBashDuration(400), "<1s");
-	assert.equal(formatBashDuration(12_900), "12s");
-	assert.equal(formatBashDuration(64_000), "1m 04s");
-	assert.equal(formatBashDuration(3_780_000), "1h 03m");
-});
-
-test("selects the latest non-empty bash output line", () => {
-	assert.equal(getLastBashOutputLine("building\n\n  testing target 3  \n"), "testing target 3");
-	assert.equal(getLastBashOutputLine("\n\t\n"), undefined);
-});
-
-test("treats carriage-return progress as live output and removes terminal escapes", () => {
-	assert.equal(
-		getLastBashOutputLine("\u001b[32mCompiling\u001b[0m\r\u001b]0;tests\u0007Running suite 4/9\r"),
-		"Running suite 4/9",
-	);
+	assert.equal(formatCallDuration(400), "<1s");
+	assert.equal(formatCallDuration(12_900), "12s");
+	assert.equal(formatCallDuration(64_000), "1m 04s");
+	assert.equal(formatCallDuration(3_780_000), "1h 03m");
 });
 
 test("shows multiline scripts verbatim", () => {

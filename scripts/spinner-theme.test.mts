@@ -1,3 +1,4 @@
+import { hostApi } from "./host-api.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -18,6 +19,7 @@ const themeModule = await import("../node_modules/@earendil-works/pi-coding-agen
 themeModule.initTheme("dark", false);
 const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
 const fakePi = {
+	...hostApi,
 	on: (event: string, handler: any) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
 	registerCommand() {},
 	registerShortcut() {},
@@ -27,8 +29,9 @@ const fakePi = {
 
 const messages: string[] = [];
 const ctx = {
-	hasUI: true,
+	mode: "tui", hasUI: true, sessionManager: {}, isProjectTrusted: () => false,
 	ui: {
+		setWidget() {},
 		theme: themeModule.theme,
 		setWorkingMessage: (message?: string) => { if (message) messages.push(message); },
 		setWorkingIndicator() {},
@@ -41,8 +44,10 @@ async function fire(event: string, payload: unknown = {}) {
 }
 const verbColor = () => {
 	const last = messages.at(-1) ?? "";
-	return /^(\x1b\[[0-9;]*m)/.exec(last)?.[1];
+	return /^\x1b\[0m(\x1b\[[0-9;]*m)/.exec(last)?.[1];
 };
+
+await fire("session_start");
 
 test.after(async () => {
 	await fire("agent_end", { messages: [] });
@@ -63,4 +68,14 @@ test("the spinner verb follows a theme switch on the same theme proxy", async ()
 	assert.notEqual(light, dark, "the two built-in themes use different accents");
 	await fire("turn_start");
 	assert.equal(verbColor(), light);
+});
+
+// Pi draws the message in "muted", which the system theme dims until it knows the palette.
+test("Pi's dim message color does not reach the verb or the completion line", async () => {
+	themeModule.setTheme("system", false);
+	assert.match(themeModule.theme.fg("muted", "x"), /\x1b\[2m/);
+	await fire("turn_start");
+	assert.match(messages.at(-1)!, /^\x1b\[0m/);
+	await fire("turn_end");
+	assert.match(messages.at(-1)!, /^\x1b\[0m.*Turn took/);
 });

@@ -1,0 +1,8 @@
+{
+  "name": "cc-tools-legacy-exit",
+  "private": true,
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "0.79.10",
+    "@earendil-works/pi-tui": "0.79.10"
+  }
+}
