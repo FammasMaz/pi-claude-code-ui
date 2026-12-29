@@ -105,8 +105,7 @@ export function hidesImages(row: any): boolean {
 /** A finished row on its own whose output mode leaves nothing to open. */
 export function staysClosed(row: any): boolean {
 	if (!row.result || row.isPartial || isToolGroupComponent(row[COMPONENT_PARENT])) return false;
-	const name = getToolName(row);
-	return outputMode(name) !== "preview" && (isMcpToolName(name) || !row.result.isError);
+	return !row.result.isError && outputMode(getToolName(row)) !== "preview";
 }
 
 export function removeImageChildren(component: any): void {

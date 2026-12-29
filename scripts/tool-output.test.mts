@@ -269,13 +269,11 @@ test("what a closed and an opened row show is up to the output mode", async () =
 		if (result === image) assert.deepEqual(preview.images, [false, true]);
 	}
 	const failed = { ...text("bad\nmore"), isError: true };
-	for (const mode of ["preview", "summary", "hidden"]) for (const name of ["read", "grep", "find", "ls"]) {
+	for (const mode of ["preview", "summary", "hidden"]) for (const name of ["read", "grep", "find", "ls", "mcp__srv__list"]) {
 		const { closed, open, opens } = both(mode, name, {}, failed);
 		assert.deepEqual([closed, open, opens], [["└ bad (ctrl+o to toggle)"], ["└ bad", "more"], true], `${name} ${mode}`);
 	}
-	assert.deepEqual(both("preview", "mcp__srv__list", {}, failed).open, ["└ bad", "more"]);
-	assert.deepEqual(both("summary", "mcp__srv__list", {}, failed).open, ["└ bad"]);
-	assert.deepEqual(both("hidden", "mcp__srv__list", {}, failed).open, []);
+	assert.deepEqual(both("hidden", "mcp__srv__list", {}, { content: [], isError: true }).closed, ["└ Failed"]);
 	// One line, however long or narrow, and what a color code adds to it is not counted.
 	const wide = { content: [{ ...image.content[0], mimeType: `image/${"x".repeat(200)}` }] };
 	for (const mode of ["preview", "summary"]) assert.equal(both(mode, "read", {}, wide).closed.length, 1);

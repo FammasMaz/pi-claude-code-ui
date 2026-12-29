@@ -331,7 +331,7 @@ export function renderOutput(mode: OutputMode, status: string, lines: string[], 
 }
 
 /** The first line, which opens to the rest. */
-export function renderFailedOutput(text: string, expanded: boolean, theme: Theme, ctx: RowContext): Text {
+function renderFailedOutput(text: string, expanded: boolean, theme: Theme, ctx: RowContext): Text {
 	const lines = text.trim().split("\n");
 	const red = (line: string) => theme.fg("error", line || " ");
 	return makeText(ctx.lastComponent, withBranch(expanded && lines[0]

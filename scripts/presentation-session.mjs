@@ -140,6 +140,14 @@ for (const mode of ['preview', 'summary', 'hidden']) {
       });
       assert.equal(pointed === other, mode !== 'preview', `${name} ${mode}`);
     }
+    const mcpFailed = new ToolExecutionComponent('mcp__s__t', 'failed-mcp-' + mode, {}, {}, rowRenderers(session, 'mcp__s__t'), ui, cwd);
+    mcpFailed.updateResult({ content: [{ type: 'text', text: 'no such id\nsecond' }], isError: true }, false);
+    const move = { type: 'move', x: 1, y: 1, width: 80, height: 3 }, click = { type: 'click', button: 'left', x: 6, y: 1, width: 80, height: 3 };
+    assert.match(plain(mcpFailed.render(80)), /no such id \(ctrl\+o to toggle\)/, `mcp error ${mode}`);
+    assert.ok(mcpFailed.handleMouse(move), `mcp error hover ${mode}`);
+    assert.ok(mcpFailed.handleMouse(click), `mcp error click ${mode}`);
+    assert.equal(mcpFailed.expanded, true);
+    assert.match(plain(mcpFailed.render(80)), /no such id[\s\S]*second/, `mcp error open ${mode}`);
   });
   writeFileSync(join(process.env.PI_CODING_AGENT_DIR, 'settings.json'), JSON.stringify(settings));
   await withSession({ paths: [plugin], settings }, session => {
@@ -155,8 +163,9 @@ for (const mode of ['preview', 'summary', 'hidden']) {
       assert.equal(empty.collapsed, undefined, `${name}: nothing to open`);
     }
     const failed = html.renderResult('failed', 'mcp__s__t', [{ type: 'text', text: 'no such id\nsecond' }], undefined, true);
-    assert.match(failed.collapsed ?? failed.expanded, mode === 'hidden' ? /Failed/ : /no such id/);
-    if (mode === 'hidden') assert.doesNotMatch(failed.collapsed ?? failed.expanded, /no such id/);
+    assert.match(failed.collapsed ?? '', /no such id/, `mcp error export ${mode}`);
+    assert.doesNotMatch(failed.collapsed ?? '', /second/, `mcp error export collapsed ${mode}`);
+    assert.match(failed.expanded, /no such id[\s\S]*second/, `mcp error export open ${mode}`);
     const patch = html.renderCall('patch', 'apply_patch', { patchText: '*** Begin Patch\n*** Update File: a.ts\n@@\n-before\n+after\n*** End Patch' });
     assert.match(patch, /before[\s\S]*after/, 'an export has the patch at once');
   });

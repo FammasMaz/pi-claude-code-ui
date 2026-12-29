@@ -6,8 +6,8 @@ import { KEEP_TAIL_MARK, plainText, shortPath, singleLine } from "../ansi";
 import type { RowContext } from "../row-state";
 import { makeText } from "../text";
 import {
-	branchTree, buildPreviewText, callHeader, clipped, finishStatus, getColoredContent, getFirstImageBlock, getTextContent, paintLines, lineCountLabel, renderFailedOutput,
-	renderOutput, resultRenderer, runningPreviewBlock, stableCallSummary, stepIcon, syncToolCallStatus, toolOutputDetailHint, withBranch,
+	branchTree, buildPreviewText, callHeader, clipped, finishStatus, getColoredContent, getFirstImageBlock, getTextContent, paintLines, lineCountLabel,
+	renderOutput, resultRenderer, stableCallSummary, stepIcon, syncToolCallStatus, toolOutputDetailHint, withBranch,
 	type RowRenderers,
 } from "../tool-row";
 import { packageResult, type PackageRow } from "./packages";
@@ -28,7 +28,7 @@ export function genericRow(name: string): RowRenderers {
 		},
 		renderResult(result, options, theme, ctx) {
 			const { expanded, isPartial } = options;
-			if (isMcpToolName(name)) return renderMcpToolResult(result, expanded, isPartial, theme, ctx);
+			if (isMcpToolName(name)) return renderMcpToolResult(result, options, theme, ctx);
 			return renderPackageResult(name, result, expanded, isPartial, theme, ctx)
 				?? (name === "Agent" ? renderAgentToolResult(result, expanded, isPartial, theme, ctx) : undefined)
 				?? renderOther(result, options, theme, ctx);
@@ -80,22 +80,11 @@ function renderPackageResult(name: string, result: any, expanded: boolean, isPar
 	return makeText(ctx.lastComponent, isPartial && !expanded ? clipped(tree) : tree);
 }
 
-function renderMcpToolResult(result: any, expanded: boolean, isPartial: boolean, theme: Theme, ctx: RowContext): Text {
-	if (isPartial) return makeText(ctx.lastComponent, runningPreviewBlock(result, expanded, theme, ctx));
-	finishStatus(ctx);
-
-	const mode = outputMode("mcp"), dim = (line: string) => theme.fg("dim", line || " ");
-	if (ctx.isError) {
-		const text = getTextContent(result).trim();
-		if (mode === "preview") return renderFailedOutput(text, expanded, theme, ctx);
-		// All of the line: the row does not open.
-		if (mode === "summary") return makeText(ctx.lastComponent, withBranch(theme.fg("error", text.split("\n")[0] || "Failed"), theme));
-		return renderOutput(mode, theme.fg("error", "Failed"), [], undefined, expanded, theme, ctx, dim);
-	}
+const renderMcpToolResult = resultRenderer((result, expanded, theme, ctx) => {
 	const text = getColoredContent(result).trim(), lines = text ? text.split("\n") : [], image = !!getFirstImageBlock(result);
 	const status = lines.length ? theme.fg("muted", `${lineCountLabel(lines.length)} returned`) : theme.fg("success", image ? "Image returned" : "Done");
-	return renderOutput(mode, status, lines, undefined, expanded, theme, ctx, dim, lines.length > 0 || image);
-}
+	return renderOutput(outputMode("mcp"), status, lines, undefined, expanded, theme, ctx, (line) => theme.fg("dim", line || " "), lines.length > 0 || image);
+});
 
 interface ParsedTaskListLine {
 	id: string;

@@ -187,7 +187,7 @@ The screenshots on this page use `"toolBackground": "transparent"`.
 | `mcpOutputMode` | `hidden`, `summary`, `preview` | `preview` |
 | `bashOutputMode` | `opencode`, `summary`, `preview` | `opencode` |
 
-For `read`, searches (`grep`, `find`, `ls`) and MCP tools, `preview` shows one line that opens to the output, `summary` or `count` only that line, and `hidden` nothing. An error from `read` or a search always shows, and so does a note that the model does not support images. A bash row opens to its output in every mode. In an HTML export pi shows `read` and `ls` in full, and a hidden row keeps its one line.
+For `read`, searches (`grep`, `find`, `ls`) and MCP tools, `preview` shows one line that opens to the output, `summary` or `count` only that line, and `hidden` nothing. An error always shows, and so does a note that the model does not support images. A bash row opens to its output in every mode. In an HTML export pi shows `read` and `ls` in full, and a hidden row keeps its one line.
 
 | Setting | Default | Description |
 | --- | --- | --- |
