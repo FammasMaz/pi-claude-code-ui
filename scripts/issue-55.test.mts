@@ -228,8 +228,9 @@ test("readOutputMode and searchOutputMode do what mcpOutputMode does", async () 
 	};
 	assert.deepEqual(await heights({}), Array(4).fill([2, 4]), "default: one line closed, the output opened");
 	assert.deepEqual(await heights({ readOutputMode: "summary", searchOutputMode: "count" }), Array(4).fill([2, 2]));
-	assert.deepEqual(await heights({ readOutputMode: "hidden", searchOutputMode: "hidden" }), Array(4).fill([1, 1]));
-	assert.ok(shown("read", { path: "a" }, false, true) > 1, "an error always shows");
+	assert.deepEqual(await heights({ readOutputMode: "hidden", searchOutputMode: "hidden", mcpOutputMode: "hidden" }), Array(4).fill([1, 1]));
+	assert.ok(shown("read", { path: "a" }, false, true) > 1, "a read error always shows");
+	assert.ok(shown("mcp__srv__list", {}, false, true) > 1, "an MCP error always shows");
 });
 
 test("diffTheme takes a Shiki theme; one Shiki lacks keeps the default colors", async () => {
